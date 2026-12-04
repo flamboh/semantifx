@@ -6,9 +6,19 @@ import torch.nn as nn
 
 from .._generated_effects import EFFECTS, MAX_CHAIN_SLOTS, MAX_INSTANCES_PER_TYPE
 from . import compressor, delay, eq, filter as sculpting_filter, modulation, reverb, saturation
-from .common import ensure_stereo_batch, restore_shape
+from .common import (
+    ensure_stereo_batch,
+    fft_device_and_dtype,
+    from_fft_work,
+    get_freq_grid,
+    next_pow2,
+    restore_shape,
+    to_fft_work,
+)
 
-RENDERERS: Dict[str, Callable[[torch.Tensor, float, Mapping[str, Any]], torch.Tensor]] = {
+FUSABLE_LINEAR_TYPES = ("filter", "eq")
+
+RENDERERS: Dict[str, Callable[..., torch.Tensor]] = {
     "filter": sculpting_filter.render,
     "eq": eq.render,
     "saturation": saturation.render,
@@ -17,6 +27,60 @@ RENDERERS: Dict[str, Callable[[torch.Tensor, float, Mapping[str, Any]], torch.Te
     "delay": delay.render,
     "reverb": reverb.render,
 }
+
+
+def render_fused_filter_eq(
+    audio: torch.Tensor,
+    sample_rate: float,
+    stages: Sequence[Tuple[str, Mapping[str, Any]]],
+    fast: bool = True,
+) -> torch.Tensor:
+    x, orig_shape = ensure_stereo_batch(audio)
+    batch_size, _, length = x.shape
+    if length == 0 or not stages:
+        return audio
+
+    dev = x.device
+    dtype = x.dtype
+    fft_dev, work_dtype, complex_dtype = fft_device_and_dtype(dev, fast=fast)
+    sr = float(sample_rate)
+    pad_s = 0.5 if fast else 1.5
+    n_fft = next_pow2(length + math.ceil(pad_s * sr))
+    _omega, z_inv1, z_inv2, omz2, opz2, omz_opz = get_freq_grid(n_fft, sr, fft_dev, work_dtype)
+
+    h_total = torch.ones((batch_size, z_inv1.shape[1]), device=fft_dev, dtype=complex_dtype)
+    for effect_type, params in stages:
+        if effect_type == "filter":
+            h_stage = sculpting_filter.compute_response(
+                sr,
+                params,
+                batch_size,
+                fft_dev,
+                work_dtype,
+                z_inv1,
+                z_inv2,
+                omz2=omz2,
+                opz2=opz2,
+                omz_opz=omz_opz,
+            )
+        else:
+            h_stage = eq.compute_response(
+                sr,
+                params,
+                batch_size,
+                fft_dev,
+                work_dtype,
+                z_inv1,
+                z_inv2,
+                omz2=omz2,
+                opz2=opz2,
+                omz_opz=omz_opz,
+            )
+        h_total = h_total * h_stage
+
+    x_work = to_fft_work(x, fft_dev, work_dtype)
+    y_work = torch.fft.irfft(torch.fft.rfft(x_work, n=n_fft) * h_total.unsqueeze(1), n=n_fft)[..., :length]
+    return restore_shape(from_fft_work(y_work, dev, dtype), orig_shape)
 
 PARAM_SPECS: Dict[str, Dict[str, Dict[str, Any]]] = {
     effect_type: {
@@ -109,15 +173,30 @@ def render_chain(
     sample_rate: float,
     chain: Sequence[Mapping[str, Any]],
     amount: float = 1.0,
+    fast: bool = False,
 ) -> torch.Tensor:
     validate_chain(chain)
     x, orig_shape = ensure_stereo_batch(audio)
     effective_chain = apply_amount_morph(chain, amount) if amount != 1.0 else chain
-    for item in effective_chain:
-        if item.get("bypassed", False):
+    active_items = [item for item in effective_chain if not item.get("bypassed", False)]
+    idx = 0
+    n_items = len(active_items)
+    while idx < n_items:
+        item = active_items[idx]
+        eff = item["effect_type"]
+        if fast and eff in FUSABLE_LINEAR_TYPES:
+            stages: List[Tuple[str, Mapping[str, Any]]] = [(eff, item.get("parameters", {}))]
+            idx += 1
+            while idx < n_items and active_items[idx]["effect_type"] in FUSABLE_LINEAR_TYPES:
+                stages.append((active_items[idx]["effect_type"], active_items[idx].get("parameters", {})))
+                idx += 1
+            if len(stages) > 1:
+                x = render_fused_filter_eq(x, sample_rate, stages, fast=True)
+            else:
+                x = RENDERERS[stages[0][0]](x, sample_rate, stages[0][1], fast=True)
             continue
-        renderer = RENDERERS[item["effect_type"]]
-        x = renderer(x, sample_rate, item.get("parameters", {}))
+        x = RENDERERS[eff](x, sample_rate, item.get("parameters", {}), fast=fast)
+        idx += 1
     return restore_shape(x, orig_shape)
 
 
@@ -141,8 +220,11 @@ class DifferentiableChain(nn.Module):
         sample_rate: float,
         param_overrides: Mapping[str, Mapping[str, Any]] | None = None,
         amount: Any = 1.0,
+        fast: bool = False,
     ) -> torch.Tensor:
         x, orig_shape = ensure_stereo_batch(audio)
+        resolved: List[Tuple[str, Dict[str, Any]]] = []
+        morph_needed = isinstance(amount, torch.Tensor) or float(amount) != 1.0
         for slot in self.slots:
             if slot["bypassed"]:
                 continue
@@ -151,10 +233,28 @@ class DifferentiableChain(nn.Module):
             params = dict(slot["parameters"])
             if param_overrides is not None and inst_id in param_overrides:
                 params.update(param_overrides[inst_id])
-            if isinstance(amount, torch.Tensor) or float(amount) != 1.0:
+            if morph_needed:
                 params = {
                     name: morph_parameter_value(effect_type, name, val, amount)
                     for name, val in params.items()
                 }
-            x = RENDERERS[effect_type](x, sample_rate, params)
+            resolved.append((effect_type, params))
+
+        idx = 0
+        n_items = len(resolved)
+        while idx < n_items:
+            eff, params = resolved[idx]
+            if fast and eff in FUSABLE_LINEAR_TYPES:
+                stages: List[Tuple[str, Mapping[str, Any]]] = [(eff, params)]
+                idx += 1
+                while idx < n_items and resolved[idx][0] in FUSABLE_LINEAR_TYPES:
+                    stages.append(resolved[idx])
+                    idx += 1
+                if len(stages) > 1:
+                    x = render_fused_filter_eq(x, sample_rate, stages, fast=True)
+                else:
+                    x = RENDERERS[stages[0][0]](x, sample_rate, stages[0][1], fast=True)
+                continue
+            x = RENDERERS[eff](x, sample_rate, params, fast=fast)
+            idx += 1
         return restore_shape(x, orig_shape)

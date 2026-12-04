@@ -1,5 +1,6 @@
 from . import compressor, delay, eq, filter, modulation, reverb, saturation
 from .chain import (
+    FUSABLE_LINEAR_TYPES,
     PARAM_SPECS,
     RENDERERS,
     DifferentiableChain,
@@ -8,11 +9,13 @@ from .chain import (
     morph_parameter_value,
     neutral_parameters,
     render_chain,
+    render_fused_filter_eq,
     validate_chain,
 )
 
 __all__ = [
     "DifferentiableChain",
+    "FUSABLE_LINEAR_TYPES",
     "PARAM_SPECS",
     "RENDERERS",
     "apply_amount_morph",
@@ -25,6 +28,7 @@ __all__ = [
     "morph_parameter_value",
     "neutral_parameters",
     "render_chain",
+    "render_fused_filter_eq",
     "reverb",
     "saturation",
     "validate_chain",

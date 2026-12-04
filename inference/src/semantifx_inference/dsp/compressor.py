@@ -34,7 +34,9 @@ def render(
     audio: torch.Tensor,
     sample_rate: float,
     params: Mapping[str, Any],
+    fast: bool = False,
 ) -> torch.Tensor:
+    _ = fast
     x, orig_shape = ensure_stereo_batch(audio)
     batch_size, _, length = x.shape
     if length == 0:

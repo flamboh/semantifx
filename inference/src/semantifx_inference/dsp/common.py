@@ -1,8 +1,12 @@
+from collections import OrderedDict
 import math
 from typing import Any, Mapping, Tuple
 
 import numpy as np
 import torch
+
+_TWIDDLE_CACHE: "OrderedDict[Tuple[int, float, str, torch.dtype], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]" = OrderedDict()
+_TWIDDLE_CACHE_MAX = 64
 
 
 def next_pow2(n: int) -> int:
@@ -48,6 +52,12 @@ def fft_device_for(device: torch.device) -> torch.device:
     return device
 
 
+def fft_device_and_dtype(device: torch.device, fast: bool = False) -> Tuple[torch.device, torch.dtype, torch.dtype]:
+    if fast:
+        return device, torch.float32, torch.complex64
+    return fft_device_for(device), torch.float64, torch.complex128
+
+
 def to_fft_f64(tensor: torch.Tensor, target_device: torch.device) -> torch.Tensor:
     if tensor.device != target_device:
         return tensor.to(target_device).to(torch.float64)
@@ -60,6 +70,62 @@ def from_fft_f64(tensor: torch.Tensor, device: torch.device, dtype: torch.dtype)
     return tensor.to(dtype)
 
 
+def to_fft_work(tensor: torch.Tensor, target_device: torch.device, work_dtype: torch.dtype) -> torch.Tensor:
+    if tensor.device == target_device and tensor.dtype == work_dtype:
+        return tensor
+    if tensor.device != target_device:
+        return tensor.to(target_device).to(work_dtype)
+    return tensor.to(work_dtype)
+
+
+def from_fft_work(tensor: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    if tensor.device == device and tensor.dtype == dtype:
+        return tensor
+    if tensor.device != device:
+        return tensor.to(dtype).to(device)
+    return tensor.to(dtype)
+
+
+def get_freq_grid(
+    n_fft: int,
+    sample_rate: float,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    key = (int(n_fft), float(sample_rate), str(device), dtype)
+    cached = _TWIDDLE_CACHE.get(key)
+    if cached is not None:
+        _TWIDDLE_CACHE.move_to_end(key)
+        return cached
+    freqs = torch.fft.rfftfreq(int(n_fft), d=1.0, device=device, dtype=dtype)
+    omega = (2.0 * math.pi * freqs).unsqueeze(0)
+    z_inv1 = torch.complex(torch.cos(omega), -torch.sin(omega))
+    z_inv2 = z_inv1 * z_inv1
+    half_w = 0.5 * omega
+    sh = torch.sin(half_w)
+    ch = torch.cos(half_w)
+    one_m_z = torch.complex(2.0 * sh * sh, 2.0 * sh * ch)
+    one_p_z = torch.complex(2.0 * ch * ch, -2.0 * sh * ch)
+    omz2 = one_m_z * one_m_z
+    opz2 = one_p_z * one_p_z
+    omz_opz = one_m_z * one_p_z
+    val = (omega, z_inv1, z_inv2, omz2, opz2, omz_opz)
+    _TWIDDLE_CACHE[key] = val
+    while len(_TWIDDLE_CACHE) > _TWIDDLE_CACHE_MAX:
+        _TWIDDLE_CACHE.popitem(last=False)
+    return val
+
+
+def get_twiddles(
+    n_fft: int,
+    sample_rate: float,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    _omega, z_inv1, z_inv2, _omz2, _opz2, _omz_opz = get_freq_grid(n_fft, sample_rate, device, dtype)
+    return z_inv1, z_inv2
+
+
 def param_tensor(
     params: Mapping[str, Any],
     name: str,
@@ -70,7 +136,10 @@ def param_tensor(
 ) -> torch.Tensor:
     val = params.get(name, default)
     if isinstance(val, torch.Tensor):
-        t = val.to(device=device, dtype=dtype)
+        if val.device != device:
+            t = val.to(device).to(dtype)
+        else:
+            t = val.to(dtype)
         if t.ndim == 0:
             return t.expand(batch_size)
         if t.ndim == 1 and t.shape[0] == 1:

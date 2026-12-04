@@ -42,7 +42,8 @@ def create_app(
     dsp_device: str = "cuda:1",
     fx_clap_dir: Optional[str] = None,
     fx_prior_path: Optional[str] = None,
-    enable_qwen: bool = True,
+    fx_turbo_path: Optional[str] = None,
+    enable_qwen: bool = False,
     qwen_timeout_s: float = 4.0,
     local_files_only: bool = True,
     engine_override: Any = None,
@@ -63,6 +64,7 @@ def create_app(
                     dsp_device=dsp_device,
                     fx_clap_dir=fx_clap_dir,
                     fx_prior_path=fx_prior_path,
+                    fx_turbo_path=fx_turbo_path,
                     enable_qwen=enable_qwen,
                     qwen_timeout_s=qwen_timeout_s,
                     local_files_only=local_files_only,
@@ -72,31 +74,40 @@ def create_app(
                     device=device,
                     fx_clap_dir=fx_clap_dir,
                     fx_prior_path=fx_prior_path,
+                    fx_turbo_path=fx_turbo_path,
                     local_files_only=local_files_only,
                 )
         state["warm"] = True
         yield
 
-    app = FastAPI(title="SemantiFX v2 Engine", version="2.1.0", lifespan=_lifespan)
+    app = FastAPI(title="SemantiFX v2 Engine", version="2.2.0", lifespan=_lifespan)
 
     @app.get("/health")
     async def health() -> Dict[str, Any]:
         eng = state["engine"]
         loaded = []
         qwen_ready = False
+        turbo_ready = False
         if isinstance(eng, StudioServerEngine):
             loaded = ["FXPriorNet", "FX-CLAP"]
+            if eng.turbo is not None:
+                loaded.append("FXTurboNet")
+                turbo_ready = True
             if eng.qwen is not None:
                 loaded.append("Qwen2-Audio-7B-Instruct")
                 qwen_ready = True
         elif isinstance(eng, LocalEngine):
             loaded = ["FXPriorNet", "FX-CLAP"]
+            if eng.turbo is not None:
+                loaded.append("FXTurboNet")
+                turbo_ready = True
         return {
             "status": "ok" if state["warm"] else "loading",
             "mode": state["mode"],
             "ready": bool(state["warm"]),
             "warm": bool(state["warm"]),
             "qwen_ready": qwen_ready,
+            "turbo_ready": turbo_ready,
             "models": loaded,
             "gpus": _gpu_inventory(),
         }
@@ -112,7 +123,7 @@ def create_app(
         )
         async with state["analysis_sem"]:
             if hasattr(eng, "analyze_async"):
-                steps = req.steps if req.steps is not None else 80
+                steps = req.steps if req.steps is not None else 16
                 res = await eng.analyze_async(
                     audio=audio,
                     prompt=req.prompt,
@@ -124,7 +135,7 @@ def create_app(
                     steps=steps,
                 )
             else:
-                steps = req.steps if req.steps is not None else 64
+                steps = req.steps if req.steps is not None else 8
                 loop = asyncio.get_running_loop()
                 res = await loop.run_in_executor(
                     None,
@@ -214,7 +225,7 @@ def create_app(
                     if cancel_evt.is_set():
                         return
                     if hasattr(eng, "analyze_async"):
-                        steps = req.steps if req.steps is not None else 80
+                        steps = req.steps if req.steps is not None else 16
                         sig = inspect.signature(eng.analyze_async)
                         kwargs: Dict[str, Any] = {
                             "audio": audio,
@@ -231,7 +242,7 @@ def create_app(
                             kwargs["cancel_check"] = cancel_evt.is_set
                         res = await eng.analyze_async(**kwargs)
                     else:
-                        steps = req.steps if req.steps is not None else 64
+                        steps = req.steps if req.steps is not None else 8
                         loop = asyncio.get_running_loop()
 
                         def _sync_cb(evt: Dict[str, Any]) -> None:
@@ -331,12 +342,15 @@ def main() -> None:
     parser.add_argument("--dsp-device", type=str, default="cuda:1")
     parser.add_argument("--fx-clap-dir", type=str, default=None)
     parser.add_argument("--fx-prior-path", type=str, default=None)
+    parser.add_argument("--fx-turbo-path", type=str, default=None)
+    parser.add_argument("--enable-qwen", action="store_true")
     parser.add_argument("--no-qwen", action="store_true")
     parser.add_argument("--qwen-timeout", type=float, default=4.0)
     args = parser.parse_args()
 
     host = args.host or ("0.0.0.0" if args.mode == "server" else "127.0.0.1")
     port = args.port or (8420 if args.mode == "server" else 8421)
+    use_qwen = bool(args.enable_qwen and not args.no_qwen)
     app = create_app(
         runtime_mode=args.mode,
         device=args.device,
@@ -344,7 +358,8 @@ def main() -> None:
         dsp_device=args.dsp_device,
         fx_clap_dir=args.fx_clap_dir,
         fx_prior_path=args.fx_prior_path,
-        enable_qwen=(not args.no_qwen),
+        fx_turbo_path=args.fx_turbo_path,
+        enable_qwen=use_qwen,
         qwen_timeout_s=args.qwen_timeout,
         local_files_only=True,
     )

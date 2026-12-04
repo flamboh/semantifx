@@ -16,6 +16,10 @@ from .clap_frontend import (
     extract_audio_stats,
 )
 
+from .fx_clap import FXClapModel
+from .fx_prior import FXPriorNet
+from .fx_turbo import FXTurboNet
+
 __all__ = [
     "AUDIO_STATS_KEYS",
     "CLAP_EMBED_DIM",
@@ -29,6 +33,9 @@ __all__ = [
     "DEFAULT_CLAP_MODEL_ID",
     "DifferentiableClapFrontend",
     "DifferentiableClapModel",
+    "FXClapModel",
+    "FXPriorNet",
+    "FXTurboNet",
     "audio_stats_to_vector",
     "build_slaney_mel_filterbank",
     "extract_audio_stats",

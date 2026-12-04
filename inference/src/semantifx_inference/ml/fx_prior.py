@@ -102,10 +102,11 @@ class FXPriorNet(nn.Module):
         dry_emb: torch.Tensor,
         dry_stats: torch.Tensor,
     ) -> torch.Tensor:
-        t = self.text_norm(F.normalize(text_emb.float(), dim=-1))
-        a = self.audio_norm(F.normalize(dry_emb.float(), dim=-1))
+        dev = self.text_norm.weight.device
+        t = self.text_norm(F.normalize(text_emb.to(device=dev, dtype=torch.float32), dim=-1))
+        a = self.audio_norm(F.normalize(dry_emb.to(device=dev, dtype=torch.float32), dim=-1))
         inter = t * a
-        s = self.stats_proj(torch.nan_to_num(dry_stats.float(), nan=0.0, posinf=0.0, neginf=0.0))
+        s = self.stats_proj(torch.nan_to_num(dry_stats.to(device=dev, dtype=torch.float32), nan=0.0, posinf=0.0, neginf=0.0))
         h = self.in_proj(torch.cat([t, a, inter, s], dim=-1))
         for block in self.backbone:
             h = block(h)

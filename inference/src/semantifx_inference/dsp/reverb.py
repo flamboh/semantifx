@@ -12,13 +12,13 @@ from .._generated_effects import (
 )
 from .common import (
     ensure_stereo_batch,
-    fft_device_for,
-    from_fft_f64,
+    fft_device_and_dtype,
+    from_fft_work,
     lagrange4_weights,
     next_pow2,
     param_tensor,
     restore_shape,
-    to_fft_f64,
+    to_fft_work,
     xorshift32_gaussian_clt12,
 )
 
@@ -27,14 +27,15 @@ ER_GAIN_SCALE = 0.35
 LATE_NORM_WINDOW_S = 0.08
 OCTAVE_HALF_WIDTH = 0.25
 
-_BASIS_CACHE: Dict[Tuple[float, str], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+_BASIS_CACHE: Dict[Tuple[float, str, torch.dtype], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 
 
 def _get_reverb_basis(
     sample_rate: float,
     fft_dev: torch.device,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    key = (float(sample_rate), str(fft_dev))
+    work_dtype: torch.dtype = torch.float64,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    key = (float(sample_rate), str(fft_dev), work_dtype)
     cached = _BASIS_CACHE.get(key)
     if cached is not None:
         return cached
@@ -68,14 +69,15 @@ def _get_reverb_basis(
     spec = np.fft.rfft(white, n=n_ir, axis=-1)
     bands_np = np.stack([np.fft.irfft(spec * m[None, :], n=n_ir, axis=-1) for m in masks], axis=0)
 
-    bands = torch.from_numpy(bands_np).to(device=fft_dev, dtype=torch.float64)
-    time_vec = torch.arange(n_ir, device=fft_dev, dtype=torch.float64) / sr
+    bands = torch.from_numpy(bands_np).to(device=fft_dev, dtype=work_dtype)
+    time_vec = torch.arange(n_ir, device=fft_dev, dtype=work_dtype) / sr
+    band_u = (torch.arange(8, device=fft_dev, dtype=work_dtype) / 7.0).unsqueeze(0)
 
-    er_delays = torch.tensor([item[0] for item in REVERB_EARLY_REFLECTIONS], device=fft_dev, dtype=torch.float64)
-    er_gains = torch.tensor([item[1] for item in REVERB_EARLY_REFLECTIONS], device=fft_dev, dtype=torch.float64)
-    er_pans = torch.tensor([item[2] for item in REVERB_EARLY_REFLECTIONS], device=fft_dev, dtype=torch.float64)
+    er_delays = torch.tensor([item[0] for item in REVERB_EARLY_REFLECTIONS], device=fft_dev, dtype=work_dtype)
+    er_gains = torch.tensor([item[1] for item in REVERB_EARLY_REFLECTIONS], device=fft_dev, dtype=work_dtype)
+    er_pans = torch.tensor([item[2] for item in REVERB_EARLY_REFLECTIONS], device=fft_dev, dtype=work_dtype)
 
-    result = (bands, time_vec, er_delays, er_gains, er_pans)
+    result = (bands, time_vec, band_u, er_delays, er_gains, er_pans)
     _BASIS_CACHE[key] = result
     return result
 
@@ -85,23 +87,24 @@ def build_ir(
     params: Mapping[str, Any],
     batch_size: int,
     fft_dev: torch.device,
+    fast: bool = False,
 ) -> torch.Tensor:
     sr = float(sample_rate)
-    bands, time_vec, er_delays, er_gains, er_pans = _get_reverb_basis(sr, fft_dev)
+    work_dtype = torch.float32 if fast else torch.float64
+    bands, time_vec, band_u, er_delays, er_gains, er_pans = _get_reverb_basis(sr, fft_dev, work_dtype)
     n_ir = time_vec.shape[0]
 
-    predelay_ms = torch.clamp(param_tensor(params, "predelay_ms", 18.0, batch_size, fft_dev, torch.float64), 0.0, 120.0)
-    size = torch.clamp(param_tensor(params, "size", 0.55, batch_size, fft_dev, torch.float64), 0.1, 1.0)
-    decay_s = torch.clamp(param_tensor(params, "decay_s", 1.6, batch_size, fft_dev, torch.float64), 0.2, 4.5)
-    damping = torch.clamp(param_tensor(params, "damping", 0.4, batch_size, fft_dev, torch.float64), 0.0, 1.0)
-    width = torch.clamp(param_tensor(params, "width", 0.85, batch_size, fft_dev, torch.float64), 0.0, 1.0)
+    predelay_ms = torch.clamp(param_tensor(params, "predelay_ms", 18.0, batch_size, fft_dev, work_dtype), 0.0, 120.0)
+    size = torch.clamp(param_tensor(params, "size", 0.55, batch_size, fft_dev, work_dtype), 0.1, 1.0)
+    decay_s = torch.clamp(param_tensor(params, "decay_s", 1.6, batch_size, fft_dev, work_dtype), 0.2, 4.5)
+    damping = torch.clamp(param_tensor(params, "damping", 0.4, batch_size, fft_dev, work_dtype), 0.0, 1.0)
+    width = torch.clamp(param_tensor(params, "width", 0.85, batch_size, fft_dev, work_dtype), 0.0, 1.0)
 
     predelay_s = predelay_ms * 0.001
     t_rel = torch.clamp(time_vec.unsqueeze(0) - predelay_s.unsqueeze(1), min=0.0)
     t_attack = (0.012 + 0.048 * size).unsqueeze(1)
     attack_env = 1.0 - torch.exp(-t_rel / t_attack)
 
-    band_u = (torch.arange(8, device=fft_dev, dtype=torch.float64) / 7.0).unsqueeze(0)
     damp_scale = torch.exp(-2.4 * damping.unsqueeze(1) * torch.pow(band_u, 1.35))
     t60 = torch.clamp(decay_s.unsqueeze(1) * damp_scale, min=0.05)
 
@@ -113,7 +116,7 @@ def build_ir(
     er_span = (0.008 + 0.072 * size).unsqueeze(1)
     er_d_samples = (predelay_s.unsqueeze(1) + er_span * er_delays.unsqueeze(0)) * sr
     idx = torch.clamp(torch.floor(er_d_samples).to(torch.long) - 1, 0, n_ir - 4)
-    mu = er_d_samples - idx.to(torch.float64)
+    mu = er_d_samples - idx.to(work_dtype)
     l0, l1, l2, l3 = lagrange4_weights(mu)
 
     g_r = ER_GAIN_SCALE * er_gains.unsqueeze(0) * (1.0 - 0.35 * damping.unsqueeze(1) * er_delays.unsqueeze(0))
@@ -122,7 +125,7 @@ def build_ir(
     g_right = g_r * torch.sin(pan_angle)
     g_stereo = torch.stack([g_l, g_right], dim=1)
 
-    ir_er = torch.zeros((batch_size, 2, n_ir), device=fft_dev, dtype=torch.float64)
+    ir_er = torch.zeros((batch_size, 2, n_ir), device=fft_dev, dtype=work_dtype)
     idx_stereo = idx.unsqueeze(1).expand(batch_size, 2, 12)
     for offset, w_tap in enumerate((l0, l1, l2, l3)):
         ir_er = ir_er.scatter_add(2, idx_stereo + offset, g_stereo * w_tap.unsqueeze(1))
@@ -141,6 +144,7 @@ def render(
     audio: torch.Tensor,
     sample_rate: float,
     params: Mapping[str, Any],
+    fast: bool = False,
 ) -> torch.Tensor:
     x, orig_shape = ensure_stereo_batch(audio)
     batch_size, _, length = x.shape
@@ -149,20 +153,20 @@ def render(
 
     dev = x.device
     dtype = x.dtype
-    fft_dev = fft_device_for(dev)
+    fft_dev, work_dtype, _ = fft_device_and_dtype(dev, fast=fast)
     sr = float(sample_rate)
 
     mix = torch.clamp(param_tensor(params, "mix", 0.3, batch_size, dev, dtype), 0.0, 1.0)
-    ir = build_ir(sr, params, batch_size, fft_dev)
+    ir = build_ir(sr, params, batch_size, fft_dev, fast=fast)
     n_ir = ir.shape[2]
     n_fft = next_pow2(length + n_ir - 1)
 
-    x_f64 = to_fft_f64(x, fft_dev)
-    wet_f64 = torch.fft.irfft(
-        torch.fft.rfft(x_f64, n=n_fft) * torch.fft.rfft(ir, n=n_fft),
+    x_work = to_fft_work(x, fft_dev, work_dtype)
+    wet_work = torch.fft.irfft(
+        torch.fft.rfft(x_work, n=n_fft) * torch.fft.rfft(ir, n=n_fft),
         n=n_fft,
     )[..., :length]
-    wet = from_fft_f64(wet_f64, dev, dtype)
+    wet = from_fft_work(wet_work, dev, dtype)
 
     mix_3d = mix.view(batch_size, 1, 1)
     dry_gain = torch.cos(0.5 * math.pi * mix_3d)

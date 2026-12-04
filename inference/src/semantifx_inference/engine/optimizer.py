@@ -5,8 +5,14 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import torch
 import torch.nn.functional as F
 
-from ..dsp.chain import PARAM_SPECS, RENDERERS, ensure_stereo_batch
-from ..ml.clap_frontend import CLAP_SAMPLE_RATE, extract_audio_stats
+from ..dsp.chain import (
+    FUSABLE_LINEAR_TYPES,
+    PARAM_SPECS,
+    RENDERERS,
+    ensure_stereo_batch,
+    render_fused_filter_eq,
+)
+from ..ml.clap_frontend import CLAP_SAMPLE_RATE
 from ..ml.fx_clap import FXClapModel
 from ..ml.param_codec import (
     denormalize_tensor,
@@ -18,6 +24,12 @@ from ..ml.param_codec import (
 def _logit(u: float, eps: float = 1e-4) -> float:
     c = max(eps, min(1.0 - eps, float(u)))
     return math.log(c / (1.0 - c))
+
+
+def _lr_correlation(stereo: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    left = stereo[:, 0, :] - stereo[:, 0, :].mean(dim=-1, keepdim=True)
+    right = stereo[:, 1, :] - stereo[:, 1, :].mean(dim=-1, keepdim=True)
+    return (left * right).sum(dim=-1) / (left.norm(dim=-1) * right.norm(dim=-1) + eps)
 
 
 def _chain_signature(chain: Sequence[Mapping[str, Any]]) -> Tuple[str, ...]:
@@ -40,6 +52,8 @@ def _optimize_homogeneous_group(
     anchor_weight: float,
     rms_weight: float,
     stereo_weight: float,
+    fast: bool = True,
+    ensemble_loss: bool = False,
     progress_cb: Optional[Callable[[int, int, float], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> List[List[Dict[str, Any]]]:
@@ -47,20 +61,20 @@ def _optimize_homogeneous_group(
         return [copy.deepcopy(c) for c in chains]
 
     device = fx_clap.device
-    dsp_device = torch.device("cpu") if device.type == "mps" else device
+    dsp_device = device if fast else (torch.device("cpu") if device.type == "mps" else device)
     k = len(chains)
     sig = _chain_signature(chains[0])
     active_indices = [_active_slot_indices(ch) for ch in chains]
     if not sig:
         return [copy.deepcopy(c) for c in chains]
 
-    dry_batch = dry_window.to(dsp_device).expand(k, -1, -1).contiguous()
+    dry_dsp = dry_window.to(dsp_device)
+    dry_batch = dry_dsp.expand(k, -1, -1).contiguous()
     z_dry_batch = z_dry.expand(k, -1).contiguous()
     z_txt_batch = z_text.expand(k, -1).contiguous()
 
-    dry_rms = torch.sqrt(dry_window.to(dsp_device).square().mean() + 1e-12).detach()
-    dry_stats = extract_audio_stats(dry_window.to(dsp_device), sr=sr)
-    dry_corr = dry_stats["lr_correlation"][0].detach()
+    dry_rms = torch.sqrt(dry_dsp.square().mean() + 1e-12).detach()
+    dry_corr = float(_lr_correlation(dry_dsp)[0].detach().item())
     dry_rms_ok = float(dry_rms.item()) > 1e-3
 
     slot_opt_tensors: List[Dict[str, torch.Tensor]] = []
@@ -110,6 +124,7 @@ def _optimize_homogeneous_group(
     for p in fx_clap.parameters():
         p.requires_grad_(False)
 
+    n_slots = len(sig)
     for step in range(1, steps + 1):
         if cancel_check is not None and cancel_check():
             break
@@ -119,6 +134,7 @@ def _optimize_homogeneous_group(
         eq_reg_acc = torch.zeros((k,), device=dsp_device, dtype=torch.float32)
         n_opt_count = 0
 
+        resolved_stages: List[Tuple[str, Dict[str, torch.Tensor]]] = []
         for s_idx, eff in enumerate(sig):
             specs = PARAM_SPECS[eff]
             params_call: Dict[str, torch.Tensor] = {}
@@ -138,12 +154,37 @@ def _optimize_homogeneous_group(
                     params_call[pname] = val
                 else:
                     params_call[pname] = slot_fixed_vals[s_idx][pname]
-            x = RENDERERS[eff](x, sr, params_call)
+            resolved_stages.append((eff, params_call))
+
+        s_ptr = 0
+        while s_ptr < n_slots:
+            eff, params_call = resolved_stages[s_ptr]
+            if fast and eff in FUSABLE_LINEAR_TYPES:
+                fused_run: List[Tuple[str, Mapping[str, Any]]] = [(eff, params_call)]
+                s_ptr += 1
+                while s_ptr < n_slots and resolved_stages[s_ptr][0] in FUSABLE_LINEAR_TYPES:
+                    fused_run.append(resolved_stages[s_ptr])
+                    s_ptr += 1
+                if len(fused_run) > 1:
+                    x = render_fused_filter_eq(x, sr, fused_run, fast=True)
+                else:
+                    x = RENDERERS[fused_run[0][0]](x, sr, fused_run[0][1], fast=True)
+                continue
+            x = RENDERERS[eff](x, sr, params_call, fast=fast)
+            s_ptr += 1
 
         wet = torch.clamp(x, -2.0, 2.0)
-        with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
-            z_fx, _ = fx_clap.encode_audio_delta(wet.to(device), dry_emb=z_dry_batch)
-        sim = (z_fx.float() * z_txt_batch).sum(dim=-1).to(dsp_device)
+        wet_dev = wet if wet.device == device else wet.to(device)
+        if ensemble_loss:
+            wet_mels = fx_clap.frontend(torch.clamp(wet_dev, -1.5, 1.5))
+            z_fx, _z_wet, z_van = fx_clap.encode_mel_both(wet_mels, dry_emb=z_dry_batch)
+            sim = 0.55 * (z_fx.float() * z_txt_batch).sum(dim=-1) + 0.45 * (z_van.float() * z_txt_batch).sum(dim=-1)
+        else:
+            with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+                z_fx, _ = fx_clap.encode_audio_delta(wet_dev, dry_emb=z_dry_batch)
+            sim = (z_fx.float() * z_txt_batch).sum(dim=-1)
+        if sim.device != dsp_device:
+            sim = sim.to(dsp_device)
 
         loss_vec = -sim
         if anchor_weight > 0.0 and n_opt_count > 0:
@@ -156,9 +197,9 @@ def _optimize_homogeneous_group(
             rms_pen = F.relu(rms_ratio_db.abs() - 4.0).square() * 0.02
             loss_vec = loss_vec + rms_weight * rms_pen
 
-        if stereo_weight > 0.0:
-            w_stats = extract_audio_stats(wet, sr=sr)
-            corr_pen = F.relu((-0.35 - w_stats["lr_correlation"]) if float(dry_corr) > -0.1 else torch.zeros_like(sim)).square()
+        if stereo_weight > 0.0 and dry_corr > -0.1:
+            wet_corr = _lr_correlation(wet)
+            corr_pen = F.relu(-0.35 - wet_corr).square()
             loss_vec = loss_vec + stereo_weight * corr_pen
 
         total_loss = loss_vec.sum()
@@ -223,15 +264,21 @@ def optimize_chains_batched(
     anchor_weight: float = 0.10,
     rms_weight: float = 0.25,
     stereo_weight: float = 0.25,
+    dry_fx_emb: Optional[torch.Tensor] = None,
+    fast: bool = True,
+    ensemble_loss: bool = False,
     progress_cb: Optional[Callable[[int, int, float], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> List[List[Dict[str, Any]]]:
     device = fx_clap.device
     dry, _ = ensure_stereo_batch(dry_window.to(device=device, dtype=torch.float32))
     z_txt = F.normalize(text_emb.to(device=device, dtype=torch.float32).reshape(1, -1), dim=-1)
-    with torch.no_grad():
-        dry_mel = fx_clap.frontend(dry)
-        z_dry = fx_clap.encode_mel_wet(dry_mel, normalize=True).detach()
+    if dry_fx_emb is not None:
+        z_dry = F.normalize(dry_fx_emb.to(device=device, dtype=torch.float32).reshape(1, -1), dim=-1).detach()
+    else:
+        with torch.no_grad():
+            dry_mel = fx_clap.frontend(dry)
+            z_dry = fx_clap.encode_mel_wet(dry_mel, normalize=True).detach()
 
     groups: Dict[Tuple[str, ...], List[int]] = {}
     for idx, ch in enumerate(seed_chains):
@@ -261,6 +308,8 @@ def optimize_chains_batched(
             anchor_weight=anchor_weight,
             rms_weight=rms_weight,
             stereo_weight=stereo_weight,
+            fast=fast,
+            ensemble_loss=ensemble_loss,
             progress_cb=progress_cb if len(indices) == max(len(v) for v in groups.values()) else None,
             cancel_check=cancel_check,
         )

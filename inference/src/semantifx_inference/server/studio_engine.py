@@ -8,13 +8,14 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import torch
 
 from ..dsp.chain import ensure_stereo_batch, render_chain
+from ..dsp.reverb import _get_reverb_basis
 from ..engine.acceptance import (
     compute_ab_makeup_db,
     extract_loudest_window_with_bounds,
     score_candidates_independent,
 )
 from ..engine.engineer_note import build_engineer_note
-from ..engine.local_engine import resolve_checkpoint_paths
+from ..engine.local_engine import resolve_checkpoint_paths, resolve_turbo_checkpoint_path
 from ..engine.optimizer import optimize_chains_batched
 from ..engine.refine_parser import (
     apply_refine_heuristics,
@@ -24,6 +25,7 @@ from ..engine.refine_parser import (
 from ..ml.clap_frontend import CLAP_SAMPLE_RATE, audio_stats_to_vector, extract_audio_stats
 from ..ml.fx_clap import FXClapModel
 from ..ml.fx_prior import FXPriorNet
+from ..ml.fx_turbo import FXTurboNet
 from ..ml.param_codec import normalize_chain_params
 from .qwen_planner import QwenAudioPlanner, apply_qwen_plan_to_chain
 
@@ -35,14 +37,26 @@ class StudioServerEngine:
         dsp_device: str = "cuda:1",
         fx_clap_dir: Optional[str | Path] = None,
         fx_prior_path: Optional[str | Path] = None,
-        enable_qwen: bool = True,
+        fx_turbo_path: Optional[str | Path] = None,
+        enable_qwen: bool = False,
         qwen_timeout_s: float = 4.0,
         local_files_only: bool = True,
         cache_capacity: int = 64,
+        compile_clap: bool = False,
     ) -> None:
         self.qwen_device = qwen_device
-        self.dsp_device = torch.device(dsp_device)
+        if torch.cuda.is_available():
+            if not enable_qwen and dsp_device == "cuda:1" and torch.cuda.device_count() == 1:
+                self.dsp_device = torch.device("cuda:0")
+            else:
+                self.dsp_device = torch.device(dsp_device)
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            self.dsp_device = torch.device("mps")
+        else:
+            self.dsp_device = torch.device("cpu")
+
         clap_dir, prior_path = resolve_checkpoint_paths(fx_clap_dir, fx_prior_path)
+        turbo_path = resolve_turbo_checkpoint_path(fx_turbo_path)
         adapter = clap_dir if (clap_dir / "fx_clap_adapter.pt").exists() else None
         self.fx_clap = FXClapModel.from_pretrained(
             adapter_dir=adapter,
@@ -51,8 +65,24 @@ class StudioServerEngine:
             high_precision=False,
         )
         self.fx_clap.eval()
-        self.prior = FXPriorNet.load_checkpoint(prior_path, map_location=self.dsp_device)
+
+        vanilla_dev: Optional[torch.device] = None
+        if self.dsp_device.type == "cuda" and torch.cuda.device_count() >= 2 and not enable_qwen:
+            other_idx = 0 if (self.dsp_device.index or 0) == 1 else 1
+            vanilla_dev = torch.device("cuda:%d" % other_idx)
+        self.vanilla_device = vanilla_dev if vanilla_dev is not None else self.dsp_device
+        self.fx_clap.build_fast_inference_clones(
+            vanilla_device=self.vanilla_device,
+            compile_audio=bool(compile_clap),
+        )
+
+        prior_dev = torch.device("cpu") if self.dsp_device.type == "mps" else self.dsp_device
+        self.prior = FXPriorNet.load_checkpoint(prior_path, map_location=prior_dev)
         self.prior.eval()
+        self.turbo: Optional[FXTurboNet] = None
+        if turbo_path.exists():
+            self.turbo = FXTurboNet.load_checkpoint(turbo_path, map_location=prior_dev)
+            self.turbo.eval()
         self.qwen: Optional[QwenAudioPlanner] = None
         if enable_qwen:
             self.qwen = QwenAudioPlanner(
@@ -62,6 +92,22 @@ class StudioServerEngine:
             )
         self._dry_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
         self._cache_capacity = int(cache_capacity)
+        with torch.no_grad():
+            dummy_txt = self.fx_clap.encode_text("warm studio tone", normalize=True)
+            dummy_stats = torch.zeros((1, 10), device=prior_dev, dtype=torch.float32)
+            self.prior.predict_instant(dummy_txt, dummy_txt, dummy_stats)
+            if self.turbo is not None:
+                dummy_mh = torch.zeros((1, 7), device=prior_dev, dtype=torch.float32)
+                dummy_u = torch.full((1, 54), 0.5, device=prior_dev, dtype=torch.float32)
+                self.turbo(dummy_txt, dummy_txt, dummy_txt, dummy_stats, dummy_mh, dummy_u)
+            _get_reverb_basis(CLAP_SAMPLE_RATE, self.dsp_device, torch.float32)
+            dummy_wav = torch.zeros((1, 2, 1024), device=self.dsp_device, dtype=torch.float32)
+            render_chain(
+                dummy_wav,
+                CLAP_SAMPLE_RATE,
+                [{"effect_type": "filter", "parameters": {}}, {"effect_type": "eq", "parameters": {}}],
+                fast=True,
+            )
 
     def _audio_cache_key(self, audio: torch.Tensor, capture_id: Optional[str]) -> str:
         if capture_id:
@@ -87,15 +133,20 @@ class StudioServerEngine:
         window, win_start_s, win_end_s = extract_loudest_window_with_bounds(stereo, sr=sr, window_s=4.5)
         dry_mel = self.fx_clap.frontend(window)
         dry_vanilla_emb = self.fx_clap.encode_mel_vanilla(dry_mel).detach()
+        dry_fx_emb = self.fx_clap.encode_mel_wet(dry_mel, normalize=True).detach()
         stats = extract_audio_stats(window, sr=sr)
         stats_vec = audio_stats_to_vector(stats, sr=sr).detach()
+        dry_corr = float(stats["lr_correlation"][0].item())
         entry: Dict[str, Any] = {
             "window": window,
             "window_cpu": window.detach().cpu(),
             "window_start_s": float(win_start_s),
             "window_end_s": float(win_end_s),
+            "dry_mel": dry_mel,
             "dry_vanilla_emb": dry_vanilla_emb,
+            "dry_fx_emb": dry_fx_emb,
             "dry_stats": stats_vec,
+            "dry_corr": dry_corr,
         }
         self._dry_cache[key] = entry
         while len(self._dry_cache) > self._cache_capacity:
@@ -122,8 +173,10 @@ class StudioServerEngine:
         current_chain: Optional[Sequence[Mapping[str, Any]]] = None,
         capture_id: Optional[str] = None,
         optimize: bool = True,
-        steps: int = 80,
+        steps: int = 16,
         k_candidates: int = 8,
+        polish_steps: int = 0,
+        polish_top_k: int = 2,
         event_cb: Optional[Callable[[Dict[str, Any]], Any]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
@@ -188,12 +241,16 @@ class StudioServerEngine:
                 text_emb=text_emb,
                 dry_emb=dry_feats["dry_vanilla_emb"],
                 dry_stats=dry_feats["dry_stats"],
-                k=k_candidates,
+                k=max(16, k_candidates) if self.turbo is not None else k_candidates,
             )
 
-        with torch.no_grad():
-            preview_wet = render_chain(window, sr, instant_chain) if instant_chain else window
-            preview_ab_db = compute_ab_makeup_db(window, preview_wet)
+        need_preview_render = (event_cb is not None) or (not optimize) or (steps <= 0)
+        preview_ab_db = 0.0
+        if need_preview_render:
+            with torch.no_grad():
+                short_win = window[..., : min(int(window.shape[-1]), int(sr))]
+                preview_wet = render_chain(short_win, sr, instant_chain, fast=True) if instant_chain else short_win
+                preview_ab_db = compute_ab_makeup_db(short_win, preview_wet)
         preview_ms = (time.perf_counter() - t0) * 1000.0
         preview_note = build_engineer_note(
             instant_chain,
@@ -265,6 +322,10 @@ class StudioServerEngine:
                 text_emb=text_emb,
                 candidates=unopt_pool,
                 sr=sr,
+                dry_fx_emb=dry_feats["dry_fx_emb"],
+                dry_mel=dry_feats["dry_mel"],
+                dry_corr=dry_feats["dry_corr"],
+                fast_dsp=True,
             )
             win = scored["winner"]
             total_ms = (time.perf_counter() - t0) * 1000.0
@@ -288,6 +349,163 @@ class StudioServerEngine:
                     "fx_clap_cos": win["fx_clap_cos"],
                     "vanilla_clap_cos": win["vanilla_clap_cos"],
                     "ensemble_score": win["ensemble_score"],
+                },
+                "preview_latency_ms": preview_ms,
+                "latency_ms": total_ms,
+                "qwen_used": qwen_plan is not None,
+                "qwen_latency_ms": qwen_ms,
+            }
+
+        if self.turbo is not None:
+            await self._emit(event_cb, {"type": "stage", "stage": "optimizing"})
+            turbo_seeds: List[List[Dict[str, Any]]] = []
+            seen_sigs: set[Tuple[str, ...]] = set()
+            if qwen_chain is not None and len(qwen_chain) > 0:
+                norm_q = normalize_chain_params(qwen_chain)
+                turbo_seeds.append(norm_q)
+                seen_sigs.add(tuple(s["effect_type"] for s in norm_q if not s.get("bypassed", False)))
+
+            cleaned_prior: List[List[Dict[str, Any]]] = []
+            for pc in prior_cands:
+                if len(pc) > 0:
+                    cleaned_prior.append(
+                        normalize_chain_params(
+                            project_params_onto_structure(instant_chain, pc) if preserve_structure else pc
+                        )
+                    )
+
+            if cleaned_prior and len(turbo_seeds) < 4:
+                turbo_seeds.append(cleaned_prior[0])
+                seen_sigs.add(tuple(s["effect_type"] for s in cleaned_prior[0] if not s.get("bypassed", False)))
+
+            for pc in cleaned_prior[1:]:
+                if len(turbo_seeds) >= 4:
+                    break
+                sig_pc = tuple(s["effect_type"] for s in pc if not s.get("bypassed", False))
+                if sig_pc not in seen_sigs:
+                    turbo_seeds.append(pc)
+                    seen_sigs.add(sig_pc)
+
+            for pc in cleaned_prior[1:]:
+                if len(turbo_seeds) >= 4:
+                    break
+                if pc not in turbo_seeds:
+                    turbo_seeds.append(pc)
+
+            if not turbo_seeds and instant_chain:
+                turbo_seeds.append(normalize_chain_params(instant_chain))
+
+            turbo_refined, _ = self.turbo.refine_seed_chains(
+                z_text=text_emb,
+                z_dry_fx=dry_feats["dry_fx_emb"],
+                z_dry_van=dry_feats["dry_vanilla_emb"],
+                dry_stats=dry_feats["dry_stats"],
+                seed_chains=turbo_seeds,
+                top_k_per_seed=self.turbo.num_candidates,
+            )
+            await self._emit(event_cb, {"type": "stage", "stage": "ranking"})
+            all_candidates: List[Tuple[str, List[Dict[str, Any]]]] = list(unopt_pool)
+            for idx_tr, tr_ch in enumerate(turbo_refined):
+                proj = project_params_onto_structure(instant_chain, tr_ch) if preserve_structure else tr_ch
+                all_candidates.append(("turbo_k32_%d" % idx_tr, normalize_chain_params(proj)))
+
+            scored = score_candidates_independent(
+                fx_clap=self.fx_clap,
+                dry_audio=window,
+                text_emb=text_emb,
+                candidates=all_candidates,
+                sr=sr,
+                accept_margin=0.0,
+                dry_fx_emb=dry_feats["dry_fx_emb"],
+                dry_mel=dry_feats["dry_mel"],
+                dry_corr=dry_feats["dry_corr"],
+                fast_dsp=True,
+            )
+            win = scored["winner"]
+            accepted_opt = bool(scored["accepted_optimization"])
+            num_eval_cands = len(all_candidates)
+
+            if polish_steps > 0 and polish_top_k > 0 and (cancel_check is None or not cancel_check()):
+                ranked_cands = sorted(
+                    scored["candidates"],
+                    key=lambda c: float(c["ensemble_score"]),
+                    reverse=True,
+                )
+                win_sig = tuple(s["effect_type"] for s in win["chain"] if not s.get("bypassed", False))
+                top_chains: List[List[Dict[str, Any]]] = []
+                if len(win["chain"]) > 0:
+                    top_chains.append(win["chain"])
+                for rc in ranked_cands:
+                    if len(top_chains) >= int(polish_top_k):
+                        break
+                    rc_ch = rc["chain"]
+                    if not rc_ch or rc_ch == win["chain"]:
+                        continue
+                    rc_sig = tuple(s["effect_type"] for s in rc_ch if not s.get("bypassed", False))
+                    if rc_sig == win_sig:
+                        top_chains.append(rc_ch)
+                if top_chains:
+                    anchor_w = 0.14 if mode == "refine" else 0.02
+                    polished = optimize_chains_batched(
+                        fx_clap=self.fx_clap,
+                        dry_window=window,
+                        text_emb=text_emb,
+                        seed_chains=top_chains,
+                        sr=sr,
+                        steps=int(polish_steps),
+                        lr=0.095,
+                        anchor_weight=anchor_w,
+                        dry_fx_emb=dry_feats["dry_fx_emb"],
+                        fast=True,
+                        ensemble_loss=True,
+                        cancel_check=cancel_check,
+                    )
+                    polish_pool: List[Tuple[str, List[Dict[str, Any]]]] = [
+                        ("prior_instant", win["chain"]),
+                    ]
+                    for idx_p, pch in enumerate(polished):
+                        proj_p = project_params_onto_structure(instant_chain, pch) if preserve_structure else pch
+                        polish_pool.append(("turbo_polish_%d" % idx_p, normalize_chain_params(proj_p)))
+                    rescored = score_candidates_independent(
+                        fx_clap=self.fx_clap,
+                        dry_audio=window,
+                        text_emb=text_emb,
+                        candidates=polish_pool,
+                        sr=sr,
+                        accept_margin=0.0,
+                        dry_fx_emb=dry_feats["dry_fx_emb"],
+                        dry_mel=dry_feats["dry_mel"],
+                        dry_corr=dry_feats["dry_corr"],
+                        fast_dsp=True,
+                    )
+                    num_eval_cands += len(polished)
+                    if rescored["accepted_optimization"] and rescored["winner"]["ensemble_score"] > win["ensemble_score"]:
+                        win = rescored["winner"]
+                        accepted_opt = True
+
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            note = build_engineer_note(
+                win["chain"],
+                mode=mode,
+                previous_chain=current_chain,
+                intent_hint=qwen_intent,
+                ab_makeup_db=win["ab_makeup_db"],
+            )
+            return {
+                "chain": win["chain"],
+                "ab_makeup_db": win["ab_makeup_db"],
+                "engineer_note": note,
+                "qwen_intent": qwen_intent or "",
+                "analyzed_window_start_s": win_start_s,
+                "analyzed_window_end_s": win_end_s,
+                "source": win["source"],
+                "accepted_optimization": accepted_opt,
+                "scores": {
+                    "fx_clap_cos": win["fx_clap_cos"],
+                    "vanilla_clap_cos": win["vanilla_clap_cos"],
+                    "ensemble_score": win["ensemble_score"],
+                    "seed_ensemble_score": scored["best_seed"]["ensemble_score"],
+                    "num_candidates": num_eval_cands,
                 },
                 "preview_latency_ms": preview_ms,
                 "latency_ms": total_ms,
@@ -363,6 +581,8 @@ class StudioServerEngine:
                 steps=steps,
                 lr=0.05,
                 anchor_weight=anchor_w,
+                dry_fx_emb=dry_feats["dry_fx_emb"],
+                fast=True,
                 progress_cb=_sync_progress,
                 cancel_check=cancel_check,
             ),
@@ -379,6 +599,10 @@ class StudioServerEngine:
             text_emb=text_emb,
             candidates=all_candidates,
             sr=sr,
+            dry_fx_emb=dry_feats["dry_fx_emb"],
+            dry_mel=dry_feats["dry_mel"],
+            dry_corr=dry_feats["dry_corr"],
+            fast_dsp=True,
         )
         win = scored["winner"]
         total_ms = (time.perf_counter() - t0) * 1000.0

@@ -1,11 +1,25 @@
 import math
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import torch
+import torch.nn.functional as F
 
-from ..dsp.chain import render_chain
-from ..ml.clap_frontend import CLAP_SAMPLE_RATE, extract_audio_stats
+from ..dsp.chain import (
+    FUSABLE_LINEAR_TYPES,
+    PARAM_SPECS,
+    RENDERERS,
+    ensure_stereo_batch,
+    render_fused_filter_eq,
+)
+from ..ml.clap_frontend import CLAP_SAMPLE_RATE
 from ..ml.fx_clap import FXClapModel
+
+
+def _lr_correlation(stereo: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    s, _ = ensure_stereo_batch(stereo.float())
+    left = s[:, 0, :] - s[:, 0, :].mean(dim=-1, keepdim=True)
+    right = s[:, 1, :] - s[:, 1, :].mean(dim=-1, keepdim=True)
+    return (left * right).sum(dim=-1) / (left.norm(dim=-1) * right.norm(dim=-1) + eps)
 
 
 def extract_loudest_window_with_bounds(
@@ -68,7 +82,9 @@ def acoustic_sanity_penalty(
     dry: torch.Tensor,
     wet: torch.Tensor,
     sr: int = CLAP_SAMPLE_RATE,
+    dry_corr: Optional[float] = None,
 ) -> Tuple[float, List[str]]:
+    _ = sr
     issues: List[str] = []
     penalty = 0.0
     if not torch.isfinite(wet).all():
@@ -89,14 +105,130 @@ def acoustic_sanity_penalty(
             penalty += 0.04 * (rms_delta_db - 14.0)
             issues.append("extreme_loudness_shift")
 
-    dry_stats = extract_audio_stats(dry, sr=sr)
-    wet_stats = extract_audio_stats(wet, sr=sr)
-    dry_corr = float(dry_stats["lr_correlation"][0].item())
-    wet_corr = float(wet_stats["lr_correlation"][0].item())
-    if dry_corr > -0.2 and wet_corr < -0.55:
+    d_corr = float(_lr_correlation(dry)[0].item()) if dry_corr is None else float(dry_corr)
+    w_corr = float(_lr_correlation(wet)[0].item())
+    if d_corr > -0.2 and w_corr < -0.55:
         penalty += 0.20
         issues.append("stereo_phase_inversion")
     return float(penalty), issues
+
+
+def _batch_render_chains(
+    dry: torch.Tensor,
+    sr: int,
+    chains: Sequence[Sequence[Mapping[str, Any]]],
+    fast: bool = True,
+) -> torch.Tensor:
+    k = len(chains)
+    device = dry.device
+    dtype = dry.dtype
+    length = dry.shape[-1]
+    out = torch.empty((k, 2, length), device=device, dtype=dtype)
+
+    groups: Dict[Tuple[str, ...], List[Tuple[int, List[Mapping[str, Any]]]]] = {}
+    for idx, chain in enumerate(chains):
+        active = [item for item in chain if not item.get("bypassed", False)]
+        if not active:
+            out[idx] = dry[0]
+            continue
+        sig = tuple(item["effect_type"] for item in active)
+        groups.setdefault(sig, []).append((idx, active))
+
+    for sig, members in groups.items():
+        m = len(members)
+        x = dry.expand(m, -1, -1).contiguous()
+        resolved_stages: List[Tuple[str, Dict[str, torch.Tensor]]] = []
+        for s_idx, eff in enumerate(sig):
+            specs = PARAM_SPECS[eff]
+            p_batch: Dict[str, torch.Tensor] = {}
+            for pname, spec in specs.items():
+                default_val = float(spec["default"])
+                vals = [float(active[s_idx].get("parameters", {}).get(pname, default_val)) for _i, active in members]
+                p_batch[pname] = torch.tensor(vals, device=device, dtype=torch.float32)
+            resolved_stages.append((eff, p_batch))
+
+        s_ptr = 0
+        n_slots = len(sig)
+        while s_ptr < n_slots:
+            eff, p_batch = resolved_stages[s_ptr]
+            if fast and eff in FUSABLE_LINEAR_TYPES:
+                fused_run: List[Tuple[str, Mapping[str, Any]]] = [(eff, p_batch)]
+                s_ptr += 1
+                while s_ptr < n_slots and resolved_stages[s_ptr][0] in FUSABLE_LINEAR_TYPES:
+                    fused_run.append(resolved_stages[s_ptr])
+                    s_ptr += 1
+                if len(fused_run) > 1:
+                    x = render_fused_filter_eq(x, sr, fused_run, fast=True)
+                else:
+                    x = RENDERERS[fused_run[0][0]](x, sr, fused_run[0][1], fast=True)
+                continue
+            x = RENDERERS[eff](x, sr, p_batch, fast=fast)
+            s_ptr += 1
+
+        for local_i, (orig_idx, _active) in enumerate(members):
+            out[orig_idx] = x[local_i]
+    return out
+
+
+def _batch_acoustic_metrics(
+    dry: torch.Tensor,
+    wet_batch: torch.Tensor,
+    dry_corr: Optional[float] = None,
+    silence_floor_dbfs: float = -60.0,
+    max_abs_db: float = 18.0,
+) -> Tuple[List[float], List[List[str]], List[float]]:
+    k = wet_batch.shape[0]
+    dry_f = dry.float()
+    dry_rms = float(torch.sqrt(dry_f.square().mean() + 1e-12).item())
+    d_corr = float(_lr_correlation(dry_f)[0].item()) if dry_corr is None else float(dry_corr)
+
+    finite_mask = torch.isfinite(wet_batch).all(dim=(-2, -1)).cpu().tolist()
+    wet_clean = torch.nan_to_num(wet_batch.float(), nan=0.0, posinf=1.5, neginf=-1.5)
+    peaks = wet_clean.abs().amax(dim=(-2, -1)).cpu().tolist()
+    wet_rms_list = torch.sqrt(wet_clean.square().mean(dim=(-2, -1)) + 1e-12).cpu().tolist()
+    wet_clamped = torch.clamp(wet_clean, -1.5, 1.5)
+    clamped_rms_list = torch.sqrt(wet_clamped.square().mean(dim=(-2, -1)) + 1e-12).cpu().tolist()
+    wet_corrs = _lr_correlation(wet_clean).cpu().tolist()
+
+    floor_lin = 10.0 ** (silence_floor_dbfs / 20.0)
+    penalties: List[float] = []
+    issues_all: List[List[str]] = []
+    ab_dbs: List[float] = []
+
+    for i in range(k):
+        if not finite_mask[i]:
+            penalties.append(10.0)
+            issues_all.append(["non_finite_output"])
+            ab_dbs.append(0.0)
+            continue
+        penalty = 0.0
+        issues: List[str] = []
+        peak = float(peaks[i])
+        if peak > 1.5:
+            penalty += 0.25 * min(4.0, peak - 1.5)
+            issues.append("excessive_peak")
+        w_rms = float(wet_rms_list[i])
+        if dry_rms > 1e-3:
+            if w_rms < 0.04 * dry_rms:
+                penalty += 0.50
+                issues.append("silence_collapse")
+            rms_delta_db = abs(20.0 * math.log10((w_rms + 1e-12) / (dry_rms + 1e-12)))
+            if rms_delta_db > 14.0:
+                penalty += 0.04 * (rms_delta_db - 14.0)
+                issues.append("extreme_loudness_shift")
+        if d_corr > -0.2 and float(wet_corrs[i]) < -0.55:
+            penalty += 0.20
+            issues.append("stereo_phase_inversion")
+        penalties.append(float(penalty))
+        issues_all.append(issues)
+
+        c_rms = float(clamped_rms_list[i])
+        if dry_rms < floor_lin or c_rms < floor_lin:
+            ab_dbs.append(0.0)
+        else:
+            db = 20.0 * math.log10((dry_rms + 1e-12) / (c_rms + 1e-12))
+            ab_dbs.append(float(max(-max_abs_db, min(max_abs_db, db))))
+    return penalties, issues_all, ab_dbs
 
 
 @torch.no_grad()
@@ -110,47 +242,92 @@ def score_candidates_independent(
     accept_margin: float = 0.012,
     fx_weight: float = 0.55,
     vanilla_weight: float = 0.45,
+    dry_fx_emb: Optional[torch.Tensor] = None,
+    dry_mel: Optional[torch.Tensor] = None,
+    dry_corr: Optional[float] = None,
+    fast_dsp: bool = True,
+    two_stage_mps: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    device = fx_clap.device
-    dry = dry_audio.to(device=device, dtype=torch.float32)
-    if dry.ndim == 2:
-        dry = dry.unsqueeze(0)
-    z_txt = text_emb.to(device=device, dtype=torch.float32)
-    if z_txt.ndim == 1:
-        z_txt = z_txt.unsqueeze(0)
-    z_txt = torch.nn.functional.normalize(z_txt, dim=-1)
+    if not candidates:
+        raise ValueError("candidates must be non-empty")
 
-    dry_mel = fx_clap.frontend(dry)
-    z_dry = fx_clap.encode_mel_wet(dry_mel, normalize=True).detach()
+    device = fx_clap.device
+    dry, _ = ensure_stereo_batch(dry_audio.to(device=device, dtype=torch.float32))
+    z_txt = F.normalize(text_emb.to(device=device, dtype=torch.float32).reshape(1, -1), dim=-1)
+
+    if dry_fx_emb is not None:
+        z_dry = F.normalize(dry_fx_emb.to(device=device, dtype=torch.float32).reshape(1, -1), dim=-1).detach()
+    else:
+        d_mel = dry_mel.to(device=device) if dry_mel is not None else fx_clap.frontend(dry)
+        z_dry = fx_clap.encode_mel_wet(d_mel, normalize=True).detach()
+
+    k = len(candidates)
+    chains_only = [ch for _src, ch in candidates]
+    wet_batch = _batch_render_chains(dry, sr, chains_only, fast=fast_dsp)
+    penalties, issues_all, ab_dbs = _batch_acoustic_metrics(dry, wet_batch, dry_corr=dry_corr)
+
+    wet_clean = torch.nan_to_num(wet_batch, nan=0.0, posinf=1.5, neginf=-1.5)
+    wet_clamped = torch.clamp(wet_clean, -1.5, 1.5)
+    wet_mels = fx_clap.frontend(wet_clamped)
+
+    z_dry_k = z_dry.expand(k, -1)
+    use_two_stage = (device.type == "mps" and k > 2) if two_stage_mps is None else (bool(two_stage_mps) and k > 2)
+
+    if use_two_stage:
+        z_fx, z_wet = fx_clap.encode_mel_delta(wet_mels, dry_emb=z_dry_k)
+        fx_cos_list = (z_fx.float() * z_txt).sum(dim=-1).cpu().tolist()
+        wet_cos_list = (z_wet.float() * z_txt).sum(dim=-1).cpu().tolist()
+
+        prelim = [float(fx_cos_list[i]) - float(penalties[i]) for i in range(k)]
+        ranked_idx = sorted(range(k), key=lambda i: prelim[i], reverse=True)
+        eval_set = list(ranked_idx[:2])
+        seed_indices = [i for i, (src, _ch) in enumerate(candidates) if src in prior_sources]
+        if seed_indices:
+            best_seed_idx = max(seed_indices, key=lambda i: prelim[i])
+            if best_seed_idx not in eval_set:
+                eval_set.append(best_seed_idx)
+
+        top_mels = wet_mels[eval_set]
+        z_van_top = fx_clap.encode_mel_vanilla(top_mels)
+        van_top_list = (z_van_top.float() * z_txt).sum(dim=-1).cpu().tolist()
+        van_map: Dict[int, float] = {idx: float(val) for idx, val in zip(eval_set, van_top_list)}
+
+        eval_ensembles = [
+            fx_weight * float(fx_cos_list[i]) + vanilla_weight * van_map[i] - float(penalties[i])
+            for i in eval_set
+        ]
+        floor_score = min(eval_ensembles) - 1.0
+        van_cos_list = [van_map.get(i, 0.0) for i in range(k)]
+        ensemble_list = [
+            (fx_weight * float(fx_cos_list[i]) + vanilla_weight * van_map[i] - float(penalties[i]))
+            if i in van_map
+            else (floor_score + 0.01 * prelim[i])
+            for i in range(k)
+        ]
+    else:
+        z_fx, z_wet, z_van = fx_clap.encode_mel_both(wet_mels, dry_emb=z_dry_k)
+        fx_cos_list = (z_fx.float() * z_txt).sum(dim=-1).cpu().tolist()
+        wet_cos_list = (z_wet.float() * z_txt).sum(dim=-1).cpu().tolist()
+        van_cos_list = (z_van.float() * z_txt).sum(dim=-1).cpu().tolist()
+        ensemble_list = [
+            fx_weight * float(fx_cos_list[i]) + vanilla_weight * float(van_cos_list[i]) - float(penalties[i])
+            for i in range(k)
+        ]
 
     evaluated: List[Dict[str, Any]] = []
     for idx, (source_name, chain) in enumerate(candidates):
-        wet = render_chain(dry, sr, chain) if chain else dry
-        wet_clean = torch.nan_to_num(wet, nan=0.0, posinf=1.5, neginf=-1.5)
-        penalty, issues = acoustic_sanity_penalty(dry, wet_clean, sr=sr)
-        wet_clamped = torch.clamp(wet_clean, -1.5, 1.5)
-        wet_mel = fx_clap.frontend(wet_clamped)
-        z_fx, z_wet = fx_clap.encode_mel_delta(wet_mel, dry_emb=z_dry)
-        z_van = fx_clap.encode_mel_vanilla(wet_mel)
-
-        fx_cos = float((z_fx * z_txt).sum(dim=-1)[0].item())
-        van_cos = float((z_van * z_txt).sum(dim=-1)[0].item())
-        wet_cos = float((z_wet * z_txt).sum(dim=-1)[0].item())
-        ensemble = fx_weight * fx_cos + vanilla_weight * van_cos - penalty
-        ab_db = compute_ab_makeup_db(dry, wet_clamped)
-
         evaluated.append(
             {
                 "index": idx,
                 "source": source_name,
                 "chain": chain,
-                "fx_clap_cos": fx_cos,
-                "fx_clap_wet_cos": wet_cos,
-                "vanilla_clap_cos": van_cos,
-                "sanity_penalty": penalty,
-                "sanity_issues": issues,
-                "ensemble_score": ensemble,
-                "ab_makeup_db": ab_db,
+                "fx_clap_cos": float(fx_cos_list[idx]),
+                "fx_clap_wet_cos": float(wet_cos_list[idx]),
+                "vanilla_clap_cos": float(van_cos_list[idx]),
+                "sanity_penalty": float(penalties[idx]),
+                "sanity_issues": issues_all[idx],
+                "ensemble_score": float(ensemble_list[idx]),
+                "ab_makeup_db": float(ab_dbs[idx]),
                 "is_unoptimized_seed": source_name in prior_sources,
             }
         )

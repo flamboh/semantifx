@@ -6,12 +6,13 @@ import torch
 from .common import (
     ensure_stereo_batch,
     eval_biquad_freqz,
-    fft_device_for,
-    from_fft_f64,
+    fft_device_and_dtype,
+    from_fft_work,
+    get_freq_grid,
     next_pow2,
     param_tensor,
     restore_shape,
-    to_fft_f64,
+    to_fft_work,
 )
 
 BANDS = (
@@ -70,10 +71,85 @@ def _rbj_band_response(
     return eval_biquad_freqz(b0, b1, b2, a0, a1, a2, z_inv1, z_inv2)
 
 
+def _rbj_band_response_cf(
+    kind: str,
+    gain_db: torch.Tensor,
+    freq_hz: torch.Tensor,
+    q: torch.Tensor,
+    sample_rate: float,
+    omz2: torch.Tensor,
+    opz2: torch.Tensor,
+    omz_opz: torch.Tensor,
+) -> torch.Tensor:
+    amp = torch.pow(10.0, gain_db / 40.0)
+    hw0 = math.pi * freq_hz / sample_rate
+    s0 = torch.sin(hw0)
+    c0 = torch.cos(hw0)
+    s02 = s0 * s0
+    c02 = c0 * c0
+    alpha = (s0 * c0) / q
+
+    if kind == "peaking":
+        base = s02 * opz2 + c02 * omz2
+        num = base + (alpha * amp) * omz_opz
+        den = base + (alpha / amp) * omz_opz
+    elif kind == "low_shelf":
+        beta = 2.0 * torch.sqrt(amp) * alpha
+        num = (2.0 * amp * amp * s02) * opz2 + (2.0 * amp * c02) * omz2 + (amp * beta) * omz_opz
+        den = (2.0 * s02) * opz2 + (2.0 * amp * c02) * omz2 + beta * omz_opz
+    else:
+        beta = 2.0 * torch.sqrt(amp) * alpha
+        num = (2.0 * amp * s02) * opz2 + (2.0 * amp * amp * c02) * omz2 + (amp * beta) * omz_opz
+        den = (2.0 * amp * s02) * opz2 + (2.0 * c02) * omz2 + beta * omz_opz
+    return num / den
+
+
+def compute_response(
+    sample_rate: float,
+    params: Mapping[str, Any],
+    batch_size: int,
+    fft_dev: torch.device,
+    work_dtype: torch.dtype,
+    z_inv1: torch.Tensor,
+    z_inv2: torch.Tensor,
+    omz2: torch.Tensor | None = None,
+    opz2: torch.Tensor | None = None,
+    omz_opz: torch.Tensor | None = None,
+) -> torch.Tensor:
+    sr = float(sample_rate)
+    max_freq = 0.46 * sr
+    complex_dtype = torch.complex64 if work_dtype == torch.float32 else torch.complex128
+    use_cf = work_dtype == torch.float32 and omz2 is not None and opz2 is not None and omz_opz is not None
+
+    h_total = torch.ones((batch_size, z_inv1.shape[1]), device=fft_dev, dtype=complex_dtype)
+    for prefix, kind, def_gain, def_freq, def_q, min_f, max_f, min_q, max_q in BANDS:
+        gain = torch.clamp(
+            param_tensor(params, "%s_gain_db" % prefix, def_gain, batch_size, fft_dev, work_dtype),
+            -18.0,
+            18.0,
+        ).unsqueeze(1)
+        freq = torch.clamp(
+            param_tensor(params, "%s_cutoff_freq" % prefix, def_freq, batch_size, fft_dev, work_dtype),
+            min_f,
+            min(max_f, max_freq),
+        ).unsqueeze(1)
+        q = torch.clamp(
+            param_tensor(params, "%s_q_factor" % prefix, def_q, batch_size, fft_dev, work_dtype),
+            min_q,
+            max_q,
+        ).unsqueeze(1)
+        if use_cf:
+            h_total = h_total * _rbj_band_response_cf(kind, gain, freq, q, sr, omz2, opz2, omz_opz)
+        else:
+            h_total = h_total * _rbj_band_response(kind, gain, freq, q, sr, z_inv1, z_inv2)
+    return h_total
+
+
 def render(
     audio: torch.Tensor,
     sample_rate: float,
     params: Mapping[str, Any],
+    fast: bool = False,
 ) -> torch.Tensor:
     x, orig_shape = ensure_stereo_batch(audio)
     batch_size, _, length = x.shape
@@ -82,34 +158,26 @@ def render(
 
     dev = x.device
     dtype = x.dtype
-    fft_dev = fft_device_for(dev)
-    max_freq = 0.46 * float(sample_rate)
+    fft_dev, work_dtype, _ = fft_device_and_dtype(dev, fast=fast)
+    sr = float(sample_rate)
 
-    n_fft = next_pow2(length + math.ceil(1.5 * float(sample_rate)))
-    freqs = torch.fft.rfftfreq(n_fft, d=1.0, device=fft_dev, dtype=torch.float64)
-    omega = (2.0 * math.pi * freqs).unsqueeze(0)
-    z_inv1 = torch.exp(-1j * omega)
-    z_inv2 = z_inv1 * z_inv1
+    pad_s = 0.5 if fast else 1.5
+    n_fft = next_pow2(length + math.ceil(pad_s * sr))
+    _omega, z_inv1, z_inv2, omz2, opz2, omz_opz = get_freq_grid(n_fft, sr, fft_dev, work_dtype)
 
-    h_total = torch.ones((batch_size, z_inv1.shape[1]), device=fft_dev, dtype=torch.complex128)
-    for prefix, kind, def_gain, def_freq, def_q, min_f, max_f, min_q, max_q in BANDS:
-        gain = torch.clamp(
-            param_tensor(params, "%s_gain_db" % prefix, def_gain, batch_size, fft_dev, torch.float64),
-            -18.0,
-            18.0,
-        ).unsqueeze(1)
-        freq = torch.clamp(
-            param_tensor(params, "%s_cutoff_freq" % prefix, def_freq, batch_size, fft_dev, torch.float64),
-            min_f,
-            min(max_f, max_freq),
-        ).unsqueeze(1)
-        q = torch.clamp(
-            param_tensor(params, "%s_q_factor" % prefix, def_q, batch_size, fft_dev, torch.float64),
-            min_q,
-            max_q,
-        ).unsqueeze(1)
-        h_total = h_total * _rbj_band_response(kind, gain, freq, q, float(sample_rate), z_inv1, z_inv2)
+    h_total = compute_response(
+        sr,
+        params,
+        batch_size,
+        fft_dev,
+        work_dtype,
+        z_inv1,
+        z_inv2,
+        omz2=omz2,
+        opz2=opz2,
+        omz_opz=omz_opz,
+    )
 
-    x_f64 = to_fft_f64(x, fft_dev)
-    y_f64 = torch.fft.irfft(torch.fft.rfft(x_f64, n=n_fft) * h_total.unsqueeze(1), n=n_fft)[..., :length]
-    return restore_shape(from_fft_f64(y_f64, dev, dtype), orig_shape)
+    x_work = to_fft_work(x, fft_dev, work_dtype)
+    y_work = torch.fft.irfft(torch.fft.rfft(x_work, n=n_fft) * h_total.unsqueeze(1), n=n_fft)[..., :length]
+    return restore_shape(from_fft_work(y_work, dev, dtype), orig_shape)

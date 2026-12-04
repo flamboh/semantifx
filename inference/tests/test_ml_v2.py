@@ -11,8 +11,19 @@ import torch
 import torch.nn as nn
 from fastapi.testclient import TestClient
 
-from semantifx_inference.dsp.chain import default_parameters, render_chain, validate_chain
-from semantifx_inference.engine.acceptance import acoustic_sanity_penalty, compute_ab_makeup_db, extract_loudest_window
+from semantifx_inference.dsp.chain import (
+    RENDERERS,
+    DifferentiableChain,
+    default_parameters,
+    render_chain,
+    validate_chain,
+)
+from semantifx_inference.engine.acceptance import (
+    acoustic_sanity_penalty,
+    compute_ab_makeup_db,
+    extract_loudest_window,
+    score_candidates_independent,
+)
 from semantifx_inference.engine.engineer_note import build_engineer_note
 from semantifx_inference.engine.local_engine import LocalEngine, resolve_checkpoint_paths
 from semantifx_inference.engine.optimizer import optimize_chains_batched
@@ -20,6 +31,7 @@ from semantifx_inference.engine.refine_parser import apply_refine_heuristics, pr
 from semantifx_inference.ml.clap_frontend import CLAP_SAMPLE_RATE
 from semantifx_inference.ml.fx_clap import FXClapModel, LoRALinear, ResidualDeltaFXHead
 from semantifx_inference.ml.fx_prior import FXPriorNet
+from semantifx_inference.ml.fx_turbo import FXTurboNet
 from semantifx_inference.ml.param_codec import (
     CLAP_OPT_MASK,
     EFFECT_ORDER,
@@ -43,6 +55,7 @@ from semantifx_inference.ml.taxonomy import (
     socialfx_row_to_chain,
 )
 from semantifx_inference.ml.train_fx_prior import compute_prior_loss
+from semantifx_inference.ml.train_fx_turbo import compute_turbo_step_loss
 from semantifx_inference.recipes import REFERENCE_RECIPES
 from semantifx_inference.server.app import create_app
 from semantifx_inference.server.protocol_v2 import decode_audio_payload, encode_wav_b64
@@ -484,6 +497,231 @@ class TestLocalCheckpointsIntegration(unittest.TestCase):
         )
         validate_chain(res_refine["chain"])
         self.assertTrue(len(res_refine["engineer_note"]) > 5)
+
+    def test_fast_dsp_vs_exact_clap_parity_all_7_effects(self) -> None:
+        clap_dir, _prior_path = resolve_checkpoint_paths()
+        if not (clap_dir / "fx_clap_adapter.pt").exists():
+            self.skipTest("Local FX-CLAP checkpoint not present")
+        dev = torch.device("mps") if (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()) else torch.device("cpu")
+        fx_clap = FXClapModel.from_pretrained(adapter_dir=clap_dir, device=dev, local_files_only=True, high_precision=False).eval()
+
+        sr = CLAP_SAMPLE_RATE
+        torch.manual_seed(7)
+        t = torch.linspace(0.0, 2.0, sr * 2)
+        env = torch.exp(-2.0 * (t % 0.5))
+        sig = env * (
+            0.25 * torch.sin(2.0 * math.pi * 220.0 * t)
+            + 0.15 * torch.sin(2.0 * math.pi * 660.0 * t)
+            + 0.08 * torch.sin(2.0 * math.pi * 1760.0 * t)
+        ) + 0.015 * torch.randn_like(t)
+        dry = torch.stack([sig, torch.roll(sig, 9)], dim=0).unsqueeze(0).to(dev)
+
+        configs = {
+            "filter": {"hpf_freq_hz": 220.0, "hpf_q": 1.4, "lpf_freq_hz": 3600.0, "lpf_q": 1.3},
+            "eq": {"low_shelf_gain_db": 4.0, "band1_gain_db": -4.5, "band2_gain_db": 5.0, "high_shelf_gain_db": -3.5},
+            "saturation": {"drive_db": 12.0, "topology": 0.35, "asymmetry": 0.08, "tone_hz": 8000.0, "grit": 0.0, "hiss": 0.0, "mix": 0.7},
+            "compressor": {"threshold_db": -14.0, "ratio": 5.0, "attack_ms": 10.0, "release_ms": 80.0, "knee_db": 6.0, "makeup_db": 3.0, "mix": 0.9},
+            "modulation": {"base_delay_ms": 8.0, "rate_hz": 1.5, "depth_cents": 18.0, "drift": 0.35, "stereo_phase": 0.5, "mix": 0.6},
+            "delay": {"time_ms": 220.0, "feedback": 0.45, "ping_pong": 0.6, "damping_hz": 4200.0, "highpass_hz": 200.0, "mix": 0.45},
+            "reverb": {"predelay_ms": 18.0, "size": 0.65, "decay_s": 2.0, "damping": 0.4, "width": 0.85, "mix": 0.4},
+        }
+        with torch.no_grad():
+            for name, cfg in configs.items():
+                y_exact = RENDERERS[name](dry, sr, cfg, fast=False)
+                y_fast = RENDERERS[name](dry, sr, cfg, fast=True)
+                self.assertEqual(y_fast.device.type, dev.type)
+                z_ex_v = fx_clap.encode_audio_vanilla(y_exact)
+                z_fa_v = fx_clap.encode_audio_vanilla(y_fast)
+                van_cos = float(torch.nn.functional.cosine_similarity(z_ex_v, z_fa_v, dim=-1).item())
+                self.assertGreater(van_cos, 0.999, msg="%s van_cos=%f" % (name, van_cos))
+                z_ex_f = fx_clap.encode_audio_wet(y_exact)
+                z_fa_f = fx_clap.encode_audio_wet(y_fast)
+                fx_cos = float(torch.nn.functional.cosine_similarity(z_ex_f, z_fa_f, dim=-1).item())
+                self.assertGreater(fx_cos, 0.999, msg="%s fx_cos=%f" % (name, fx_cos))
+
+            fused_chain = [
+                {"instance_id": "filter-1", "effect_type": "filter", "parameters": configs["filter"]},
+                {"instance_id": "eq-1", "effect_type": "eq", "parameters": configs["eq"]},
+            ]
+            y_seq = RENDERERS["eq"](RENDERERS["filter"](dry, sr, configs["filter"], fast=True), sr, configs["eq"], fast=True)
+            y_fused = render_chain(dry, sr, fused_chain, fast=True)
+            diff = float((y_seq - y_fused).abs().max().item())
+            self.assertLess(diff, 1e-4)
+
+            diff_chain = DifferentiableChain(fused_chain)
+            y_diff_fast = diff_chain(dry, sr, fast=True)
+            self.assertLess(float((y_diff_fast - y_fused).abs().max().item()), 1e-6)
+
+
+class TestFastInferenceAndTurbo(unittest.TestCase):
+    def test_merged_lora_fast_clones_parity_and_clean_state(self) -> None:
+        torch.manual_seed(17)
+        dummy = _DummyClap()
+        model = FXClapModel(clap_model=dummy, lora_r=4, lora_alpha=8.0, lora_dropout=0.0)
+        with torch.no_grad():
+            for layer in model._lora_layers:
+                layer.lora_b.weight.normal_(0.0, 0.05)
+        model.eval()
+        model.auto_fast_clones = False
+        orig_param_count = sum(p.numel() for p in model.parameters())
+        orig_adapter_keys = set(model.adapter_state_dict().keys())
+
+        wet_mel = torch.randn(3, 1, 64, 64)
+        dry_mel = torch.randn(3, 1, 64, 64)
+        with torch.no_grad():
+            z_fx_ref, z_wet_ref = model.encode_mel_delta(wet_mel, dry_mels=dry_mel)
+            z_van_ref = model.encode_mel_vanilla(wet_mel)
+
+        model.build_fast_inference_clones(dtype=torch.float32)
+        self.assertEqual(sum(p.numel() for p in model.parameters()), orig_param_count)
+        self.assertEqual(set(model.adapter_state_dict().keys()), orig_adapter_keys)
+
+        with torch.no_grad():
+            z_fx_fast, z_wet_fast = model.encode_mel_delta(wet_mel, dry_mels=dry_mel)
+            z_van_fast = model.encode_mel_vanilla(wet_mel)
+            z_dry_ref = model.encode_mel_wet(dry_mel, normalize=True)
+            z_fx_b, z_wet_b, z_van_b = model.encode_mel_both(wet_mel, dry_emb=z_dry_ref)
+
+        self.assertLess((z_fx_ref - z_fx_fast).abs().max().item(), 1e-5)
+        self.assertLess((z_wet_ref - z_wet_fast).abs().max().item(), 1e-5)
+        self.assertLess((z_van_ref - z_van_fast).abs().max().item(), 1e-5)
+        self.assertLess((z_fx_ref - z_fx_b).abs().max().item(), 1e-5)
+        self.assertLess((z_wet_ref - z_wet_b).abs().max().item(), 1e-5)
+        self.assertLess((z_van_ref - z_van_b).abs().max().item(), 1e-5)
+
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            dev_mps = torch.device("mps")
+            model_mps = model.to(dev_mps).eval()
+            model_mps.build_fast_inference_clones(dtype=torch.bfloat16)
+            with torch.no_grad():
+                z_fx_bf, z_wet_bf = model_mps.encode_mel_delta(wet_mel.to(dev_mps), dry_mels=dry_mel.to(dev_mps))
+            cos_bf = float(torch.nn.functional.cosine_similarity(z_fx_ref, z_fx_bf.cpu(), dim=-1).min().item())
+            self.assertGreater(cos_bf, 0.995)
+
+    def test_vectorized_acceptance_and_two_stage_screening(self) -> None:
+        torch.manual_seed(23)
+        dummy_clap = FXClapModel(clap_model=_DummyClap(), lora_r=4, lora_alpha=8.0, lora_dropout=0.0).eval()
+        dry = torch.randn(1, 2, 8192) * 0.15
+        txt = torch.randn(1, 512)
+        cands = [
+            ("prior_instant", REFERENCE_RECIPES["telephone"]),
+            ("cand_eq", REFERENCE_RECIPES["warm_analog"]),
+            ("cand_rev", REFERENCE_RECIPES["cathedral"]),
+            ("cand_empty", []),
+        ]
+        with torch.no_grad():
+            dry_mel = dummy_clap.frontend(dry)
+            dry_fx_emb = dummy_clap.encode_mel_wet(dry_mel, normalize=True)
+        res_full = score_candidates_independent(
+            fx_clap=dummy_clap,
+            dry_audio=dry,
+            text_emb=txt,
+            candidates=cands,
+            sr=CLAP_SAMPLE_RATE,
+            dry_fx_emb=dry_fx_emb,
+            fast_dsp=True,
+            two_stage_mps=False,
+        )
+        self.assertEqual(len(res_full["candidates"]), 4)
+        for idx, (_src, ch) in enumerate(cands):
+            single = score_candidates_independent(
+                fx_clap=dummy_clap,
+                dry_audio=dry,
+                text_emb=txt,
+                candidates=[(cands[idx][0], ch)],
+                sr=CLAP_SAMPLE_RATE,
+                dry_fx_emb=dry_fx_emb,
+                fast_dsp=True,
+                two_stage_mps=False,
+            )
+            self.assertAlmostEqual(
+                res_full["candidates"][idx]["ensemble_score"],
+                single["candidates"][0]["ensemble_score"],
+                places=4,
+            )
+
+        res_two = score_candidates_independent(
+            fx_clap=dummy_clap,
+            dry_audio=dry,
+            text_emb=txt,
+            candidates=cands,
+            sr=CLAP_SAMPLE_RATE,
+            dry_fx_emb=dry_fx_emb,
+            fast_dsp=True,
+            two_stage_mps=True,
+        )
+        self.assertEqual(len(res_two["candidates"]), 4)
+        self.assertIn("ensemble_score", res_two["winner"])
+
+    def test_fx_turbo_net_forward_backward_masking_and_e2e_step(self) -> None:
+        torch.manual_seed(31)
+        turbo = FXTurboNet()
+        n_params = sum(p.numel() for p in turbo.parameters())
+        self.assertGreater(n_params, 5_000_000)
+        self.assertLess(n_params, 6_200_000)
+
+        bsz = 2
+        z_txt = torch.randn(bsz, 512)
+        z_dfx = torch.randn(bsz, 512)
+        z_dvan = torch.randn(bsz, 512)
+        stats = torch.randn(bsz, 10)
+        enc = encode_chain(REFERENCE_RECIPES["telephone"])
+        mh = enc["effect_multihot"].unsqueeze(0).expand(bsz, -1)
+        u0 = enc["param_vec"].unsqueeze(0).expand(bsz, -1).clone()
+
+        out = turbo(z_txt, z_dfx, z_dvan, stats, mh, u0)
+        self.assertEqual(tuple(out["u_candidates"].shape), (bsz, 8, PARAM_DIM))
+        self.assertEqual(tuple(out["pred_scores"].shape), (bsz, 8))
+        inactive = out["active_param_mask"] < 0.5
+        for m_idx in range(8):
+            diff_inactive = (out["u_candidates"][:, m_idx, :][inactive] - u0[inactive]).abs().max().item()
+            self.assertLess(diff_inactive, 1e-4)
+
+        dummy_clap = FXClapModel(clap_model=_DummyClap(), lora_r=4, lora_alpha=8.0, lora_dropout=0.0).eval()
+        for p in dummy_clap.parameters():
+            p.requires_grad_(False)
+        dry_wins = [torch.randn(2, 4800) * 0.15 for _ in range(bsz)]
+        effs = [[s["effect_type"] for s in REFERENCE_RECIPES["telephone"]] for _ in range(bsz)]
+        loss, metrics = compute_turbo_step_loss(
+            turbo=turbo,
+            fx_clap=dummy_clap,
+            dry_windows=dry_wins,
+            z_text=z_txt,
+            z_dry_fx=z_dfx,
+            z_dry_van=z_dvan,
+            dry_stats=stats,
+            effect_lists=effs,
+            active_multihot=mh,
+            u_prior=u0,
+            fast_dsp=True,
+        )
+        self.assertTrue(torch.isfinite(loss))
+        self.assertIn("best_ens", metrics)
+        loss.backward()
+        grad_norm = sum(p.grad.norm().item() for p in turbo.parameters() if p.grad is not None)
+        self.assertGreater(grad_norm, 0.0)
+
+        turbo.eval()
+        refined, scores = turbo.refine_seed_chains(
+            z_txt[0],
+            z_dfx[0],
+            z_dvan[0],
+            stats[0],
+            [REFERENCE_RECIPES["telephone"]],
+            top_k_per_seed=4,
+        )
+        self.assertEqual(len(refined), 4)
+        self.assertEqual(len(scores), 4)
+        for ch in refined:
+            validate_chain(ch)
+
+        with tempfile.TemporaryDirectory() as td:
+            ckpt = Path(td) / "turbo.pt"
+            turbo.save_checkpoint(ckpt)
+            reloaded = FXTurboNet.load_checkpoint(ckpt)
+            out1 = turbo(z_txt[:1], z_dfx[:1], z_dvan[:1], stats[:1], mh[:1], u0[:1])
+            out2 = reloaded(z_txt[:1], z_dfx[:1], z_dvan[:1], stats[:1], mh[:1], u0[:1])
+            self.assertLess((out1["u_candidates"] - out2["u_candidates"]).abs().max().item(), 1e-6)
 
 
 if __name__ == "__main__":
