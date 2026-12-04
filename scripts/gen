@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Generate protocol schemas and parameter tables from protocol/effects/*.toml.
-
-The effect definitions are the single source of truth for effect descriptions,
-parameter names, units, ranges, and defaults. This script emits:
-
-  protocol/schemas/request.schema.json
-  protocol/schemas/result.schema.json
-  plugin/src/generated/EffectParameters.h
-  inference/src/semantifx_inference/_generated_effects.py
-
-Run with no arguments to rewrite the artifacts, or with --check to verify the
-checked-in artifacts match the definitions (used by scripts/check).
-"""
 
 import json
 import sys
@@ -19,6 +6,7 @@ import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+MAX_INSTANCES_PER_TYPE = 2
 
 
 def load_effects():
@@ -41,7 +29,17 @@ def load_effects():
             raise SystemExit("%s defines no parameters." % path)
         parameter_names = set()
         for parameter in parameters:
-            for field in ("name", "display_name", "unit", "min", "max", "default"):
+            for field in (
+                "name",
+                "display_name",
+                "unit",
+                "min",
+                "max",
+                "default",
+                "neutral",
+                "morph",
+                "clap_optimizable",
+            ):
                 if field not in parameter:
                     raise SystemExit(
                         "%s parameter %r is missing %r." % (path, parameter.get("name"), field)
@@ -55,6 +53,20 @@ def load_effects():
             parameter.setdefault("scale", "linear")
             if parameter["scale"] not in ("linear", "log"):
                 raise SystemExit("%s parameter %r has an unknown scale." % (path, parameter["name"]))
+            if parameter["morph"] not in ("none", "linear", "log"):
+                raise SystemExit("%s parameter %r has an unknown morph curve." % (path, parameter["name"]))
+            if not isinstance(parameter["clap_optimizable"], bool):
+                raise SystemExit("%s parameter %r clap_optimizable must be bool." % (path, parameter["name"]))
+            lo = float(parameter["min"])
+            hi = float(parameter["max"])
+            default_val = float(parameter["default"])
+            neutral_val = float(parameter["neutral"])
+            if not (lo <= default_val <= hi):
+                raise SystemExit("%s parameter %r default out of bounds." % (path, parameter["name"]))
+            if not (lo <= neutral_val <= hi):
+                raise SystemExit("%s parameter %r neutral out of bounds." % (path, parameter["name"]))
+            if parameter["morph"] == "log" and (lo <= 0.0 or neutral_val <= 0.0):
+                raise SystemExit("%s parameter %r log morph requires positive bounds." % (path, parameter["name"]))
         effects.append(definition)
     effects.sort(key=lambda effect: effect["order"])
     effect_types = [effect["effect_type"] for effect in effects]
@@ -66,6 +78,20 @@ def load_effects():
     return effects
 
 
+def load_dsp_constants():
+    path = REPO / "protocol" / "dsp_constants.json"
+    with path.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    fir = data["halfband_fir_31"]
+    if len(fir) != 31:
+        raise SystemExit("halfband_fir_31 must contain exactly 31 taps.")
+    if abs(fir[15] - 0.5) > 1e-12:
+        raise SystemExit("halfband_fir_31 center tap must equal 0.5.")
+    if len(data["reverb_octave_edges_hz"]) != 7:
+        raise SystemExit("reverb_octave_edges_hz must contain 7 crossover edges.")
+    if len(data["reverb_early_reflections"]) != 12:
+        raise SystemExit("reverb_early_reflections must contain 12 entries.")
+    return data
 
 
 def chain_definitions(effects):
@@ -79,6 +105,7 @@ def chain_definitions(effects):
             "properties": {
                 "instance_id": {"type": "string", "minLength": 1, "maxLength": 64},
                 "effect_type": {"const": effect_type},
+                "bypassed": {"type": "boolean"},
                 "parameters": {"$ref": "#/$defs/" + effect_type + "Parameters"},
             },
         }
@@ -99,10 +126,11 @@ def chain_definitions(effects):
 
 
 def chain_schema(effects):
+    max_slots = len(effects) * MAX_INSTANCES_PER_TYPE
     return {
         "type": "array",
         "minItems": 0,
-        "maxItems": 8,
+        "maxItems": max_slots,
         "uniqueItems": True,
         "items": {
             "oneOf": [
@@ -118,12 +146,12 @@ def analyze_options_schema():
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "backend": {"enum": ["mock", "clap"]},
-            "model": {"enum": ["ms_clap", "laion_clap"]},
+            "backend": {"enum": ["mock", "clap", "local", "server"]},
+            "model": {"enum": ["ms_clap", "laion_clap", "fx_clap"]},
             "criterion": {"enum": ["cosine-sim", "directional_loss", "standard"]},
             "iterations": {"type": "integer", "minimum": 1, "maximum": 10000},
             "learning_rate": {"type": "number", "exclusiveMinimum": 0},
-            "parameter_initialization": {"enum": ["current", "random"]},
+            "parameter_initialization": {"enum": ["current", "random", "prior"]},
             "parameter_regularization": {"type": "number", "minimum": 0},
             "match_loudness": {"type": "boolean"},
             "roll_samples": {"type": "integer", "minimum": 0},
@@ -141,6 +169,8 @@ def request_schema(effects):
             "properties": {
                 "type": {"const": "analyze"},
                 "request_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                "capture_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                "base_revision": {"type": "integer", "minimum": 0},
                 "prompt": {"type": "string", "minLength": 1, "maxLength": 4000},
                 "audio": {"$ref": "#/$defs/audio"},
                 "chain": {"$ref": "#/$defs/chain"},
@@ -154,6 +184,8 @@ def request_schema(effects):
             "properties": {
                 "type": {"const": "assemble"},
                 "request_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                "capture_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                "base_revision": {"type": "integer", "minimum": 0},
                 "prompt": {"type": "string", "minLength": 1, "maxLength": 4000},
                 "options": {"$ref": "#/$defs/assemblyOptions"},
             },
@@ -169,7 +201,7 @@ def request_schema(effects):
         "assemblyOptions": {
             "type": "object",
             "additionalProperties": False,
-            "properties": {"backend": {"enum": ["mock", "jev"]}},
+            "properties": {"backend": {"enum": ["mock", "jev", "prior", "server"]}},
         },
     }
     defs.update(chain_definitions(effects))
@@ -184,6 +216,7 @@ def request_schema(effects):
         ],
         "$defs": defs,
     }
+
 
 def parameter_entry_schema(effect, effect_types):
     parameters = effect["parameters"]
@@ -216,6 +249,7 @@ def parameter_entry_schema(effect, effect_types):
 
 
 def result_schema(effects):
+    max_slots = len(effects) * MAX_INSTANCES_PER_TYPE
     defs = {
         "analysisResult": {
             "type": "object",
@@ -224,13 +258,15 @@ def result_schema(effects):
             "properties": {
                 "type": {"const": "analysis_result"},
                 "request_id": {"type": ["string", "null"]},
+                "capture_id": {"type": ["string", "null"]},
+                "base_revision": {"type": ["integer", "null"]},
                 "status": {"enum": ["ok", "error"]},
                 "backend": {"type": ["string", "null"]},
                 "elapsed_ms": {"type": "number", "minimum": 0},
                 "chain_order": {
                     "type": "array",
                     "minItems": 0,
-                    "maxItems": 8,
+                    "maxItems": max_slots,
                     "uniqueItems": True,
                     "items": {"type": "string", "minLength": 1},
                 },
@@ -241,6 +277,7 @@ def result_schema(effects):
                     "items": {"$ref": "#/$defs/parameterEntry"},
                 },
                 "metrics": {"type": "object"},
+                "engineer_note": {"type": "string"},
                 "warnings": {"type": "array", "items": {"type": "string"}},
                 "error": {"$ref": "#/$defs/error"},
             },
@@ -259,11 +296,14 @@ def result_schema(effects):
             "properties": {
                 "type": {"const": "assembly_result"},
                 "request_id": {"type": ["string", "null"]},
+                "capture_id": {"type": ["string", "null"]},
+                "base_revision": {"type": ["integer", "null"]},
                 "status": {"enum": ["ok", "error"]},
                 "backend": {"type": ["string", "null"]},
                 "elapsed_ms": {"type": "number", "minimum": 0},
                 "chain": {"$ref": "#/$defs/chain"},
                 "judgments": {"$ref": "#/$defs/judgments"},
+                "engineer_note": {"type": "string"},
                 "warnings": {"type": "array", "items": {"type": "string"}},
                 "error": {"$ref": "#/$defs/error"},
             },
@@ -337,17 +377,34 @@ def result_schema(effects):
         "$defs": defs,
     }
 
-def cpp_header(effects):
+
+def cpp_morph_enum(morph):
+    if morph == "none":
+        return "MorphCurve::None"
+    if morph == "linear":
+        return "MorphCurve::Linear"
+    return "MorphCurve::Log"
+
+
+def cpp_effect_parameters_header(effects):
     total = sum(len(effect["parameters"]) for effect in effects)
+    slot_count = len(effects) * MAX_INSTANCES_PER_TYPE
     lines = [
-        "// Generated by scripts/gen from protocol/effects/*.toml. Do not edit.",
         "#pragma once",
         "",
         "#include <array>",
         "#include <cstddef>",
+        "#include <cstdint>",
         "",
         "namespace semantifx::protocol",
         "{",
+        "enum class MorphCurve : std::uint8_t",
+        "{",
+        "    None = 0,",
+        "    Linear = 1,",
+        "    Log = 2,",
+        "};",
+        "",
         "struct ParameterSpec",
         "{",
         "    const char* name;",
@@ -356,8 +413,11 @@ def cpp_header(effects):
         "    float minimum;",
         "    float maximum;",
         "    float defaultValue;",
-        "    float step;       // 0 = continuous",
-        "    bool logarithmic; // host normalization skewed toward sqrt(minimum * maximum)",
+        "    float neutralValue;",
+        "    float step;",
+        "    bool logarithmic;",
+        "    MorphCurve morph;",
+        "    bool clapOptimizable;",
         "};",
         "",
         "struct EffectTypeSpec",
@@ -368,21 +428,37 @@ def cpp_header(effects):
         "    const char* description;",
         "};",
         "",
+        "struct SlotSpec",
+        "{",
+        "    std::size_t slotIndex;",
+        "    std::size_t effectTypeIndex;",
+        "    std::size_t instanceIndex;",
+        "    const char* instanceId;",
+        "};",
+        "",
+        "inline constexpr std::size_t kEffectTypeCount = %d;" % len(effects),
+        "inline constexpr std::size_t kMaxInstancesPerType = %d;" % MAX_INSTANCES_PER_TYPE,
+        "inline constexpr std::size_t kSlotCount = %d;" % slot_count,
+        "inline constexpr std::size_t kTotalParameterCount = %d;" % total,
+        "",
         "inline constexpr std::array<ParameterSpec, %d> parameters {{" % total,
     ]
     for effect in effects:
         for parameter in effect["parameters"]:
             lines.append(
-                "    { %s, %s, %s, %sf, %sf, %sf, %sf, %s },"
+                "    { %s, %s, %s, %sf, %sf, %sf, %sf, %sf, %s, %s, %s },"
                 % (
                     json.dumps(parameter["name"]),
                     json.dumps(parameter["unit"]),
                     json.dumps(parameter["display_name"]),
-                    float(parameter["min"]),
-                    float(parameter["max"]),
-                    float(parameter["default"]),
-                    float(parameter["step"]),
+                    repr(float(parameter["min"])),
+                    repr(float(parameter["max"])),
+                    repr(float(parameter["default"])),
+                    repr(float(parameter["neutral"])),
+                    repr(float(parameter["step"])),
                     "true" if parameter["scale"] == "log" else "false",
+                    cpp_morph_enum(parameter["morph"]),
+                    "true" if parameter["clap_optimizable"] else "false",
                 )
             )
     lines += [
@@ -404,18 +480,93 @@ def cpp_header(effects):
         offset += len(effect["parameters"])
     lines += [
         "}};",
-        "inline constexpr int kEffectTypeCount = %d;" % len(effects),
-        "} // namespace semantifx::protocol",
+        "",
+        "inline constexpr std::array<SlotSpec, %d> slots {{" % slot_count,
+    ]
+    slot_idx = 0
+    for type_idx, effect in enumerate(effects):
+        for inst_idx in range(MAX_INSTANCES_PER_TYPE):
+            inst_id = "%s-%d" % (effect["effect_type"], inst_idx + 1)
+            lines.append(
+                "    { %d, %d, %d, %s },"
+                % (slot_idx, type_idx, inst_idx, json.dumps(inst_id))
+            )
+            slot_idx += 1
+    lines += [
+        "}};",
+        "}",
         "",
     ]
     return "\n".join(lines)
 
 
-def python_module(effects):
+def cpp_dsp_constants_header(dsp_constants):
+    fir = dsp_constants["halfband_fir_31"]
+    edges = dsp_constants["reverb_octave_edges_hz"]
+    er = dsp_constants["reverb_early_reflections"]
+    seeds = dsp_constants["xorshift32_seeds"]
     lines = [
-        '"""Generated by scripts/gen from protocol/effects/*.toml. Do not edit."""',
+        "#pragma once",
         "",
-        "# (effect_type, description, ((name, unit, min, max, default), ...))",
+        "#include <array>",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "",
+        "namespace semantifx::dsp",
+        "{",
+        "inline constexpr std::size_t kHalfbandFirLength = 31;",
+        "inline constexpr std::size_t kHalfbandGroupDelay1x = %d;" % int(dsp_constants["halfband_group_delay_1x"]),
+        "inline constexpr double kReverbIrDurationSec = %r;" % float(dsp_constants["reverb_ir_duration_s"]),
+        "inline constexpr std::size_t kReverbBandCount = 8;",
+        "inline constexpr std::size_t kReverbEarlyReflectionCount = 12;",
+        "",
+        "inline constexpr std::uint32_t kSeedReverbLeft = %du;" % int(seeds["reverb_left"]),
+        "inline constexpr std::uint32_t kSeedReverbRight = %du;" % int(seeds["reverb_right"]),
+        "inline constexpr std::uint32_t kSeedSaturationHissLeft = %du;" % int(seeds["saturation_hiss_left"]),
+        "inline constexpr std::uint32_t kSeedSaturationHissRight = %du;" % int(seeds["saturation_hiss_right"]),
+        "",
+        "inline constexpr std::array<double, 31> kHalfbandFir31 {{",
+    ]
+    for coeff in fir:
+        lines.append("    %.17g," % float(coeff))
+    lines += [
+        "}};",
+        "",
+        "inline constexpr std::array<double, 7> kReverbOctaveEdgesHz {{",
+    ]
+    for edge in edges:
+        lines.append("    %.17g," % float(edge))
+    lines += [
+        "}};",
+        "",
+        "struct EarlyReflectionSpec",
+        "{",
+        "    double delayNorm;",
+        "    double gain;",
+        "    double pan;",
+        "};",
+        "",
+        "inline constexpr std::array<EarlyReflectionSpec, 12> kReverbEarlyReflections {{",
+    ]
+    for item in er:
+        lines.append(
+            "    { %.17g, %.17g, %.17g },"
+            % (float(item["delay_norm"]), float(item["gain"]), float(item["pan"]))
+        )
+    lines += [
+        "}};",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def python_module(effects, dsp_constants):
+    max_slots = len(effects) * MAX_INSTANCES_PER_TYPE
+    lines = [
+        "MAX_INSTANCES_PER_TYPE = %d" % MAX_INSTANCES_PER_TYPE,
+        "MAX_CHAIN_SLOTS = %d" % max_slots,
+        "",
         "EFFECTS = (",
     ]
     for effect in effects:
@@ -425,26 +576,71 @@ def python_module(effects):
         )
         for parameter in effect["parameters"]:
             lines.append(
-                '        ("%s", "%s", %r, %r, %r),'
+                "        (%s, %s, %r, %r, %r, %r, %s, %s, %r, %r, %s),"
                 % (
-                    parameter["name"],
-                    parameter["unit"],
+                    json.dumps(parameter["name"]),
+                    json.dumps(parameter["unit"]),
                     float(parameter["min"]),
                     float(parameter["max"]),
                     float(parameter["default"]),
+                    float(parameter["neutral"]),
+                    json.dumps(parameter["scale"]),
+                    json.dumps(parameter["morph"]),
+                    bool(parameter["clap_optimizable"]),
+                    float(parameter["step"]),
+                    json.dumps(parameter["display_name"]),
                 )
             )
         lines.append("    )),")
-    lines += [")", ""]
+    lines += [
+        ")",
+        "",
+        "HALFBAND_GROUP_DELAY_1X = %d" % int(dsp_constants["halfband_group_delay_1x"]),
+        "REVERB_IR_DURATION_S = %r" % float(dsp_constants["reverb_ir_duration_s"]),
+        "HALFBAND_FIR_31 = (",
+    ]
+    for coeff in dsp_constants["halfband_fir_31"]:
+        lines.append("    %.17g," % float(coeff))
+    lines += [
+        ")",
+        "",
+        "REVERB_OCTAVE_EDGES_HZ = (",
+    ]
+    for edge in dsp_constants["reverb_octave_edges_hz"]:
+        lines.append("    %.17g," % float(edge))
+    lines += [
+        ")",
+        "",
+        "REVERB_EARLY_REFLECTIONS = (",
+    ]
+    for item in dsp_constants["reverb_early_reflections"]:
+        lines.append(
+            "    (%.17g, %.17g, %.17g),"
+            % (float(item["delay_norm"]), float(item["gain"]), float(item["pan"]))
+        )
+    lines += [
+        ")",
+        "",
+        "XORSHIFT32_SEEDS = {",
+    ]
+    for key, val in dsp_constants["xorshift32_seeds"].items():
+        lines.append("    %s: %d," % (json.dumps(key), int(val)))
+    lines += [
+        "}",
+        "",
+    ]
     return "\n".join(lines)
+
 
 def artifacts():
     effects = load_effects()
+    dsp_constants = load_dsp_constants()
     return {
         REPO / "protocol/schemas/request.schema.json": json.dumps(request_schema(effects), indent=2) + "\n",
         REPO / "protocol/schemas/result.schema.json": json.dumps(result_schema(effects), indent=2) + "\n",
-        REPO / "plugin/src/generated/EffectParameters.h": cpp_header(effects),
-        REPO / "inference/src/semantifx_inference/_generated_effects.py": python_module(effects),
+        REPO / "plugin/src/generated/EffectParameters.h": cpp_effect_parameters_header(effects),
+        REPO / "plugin/src/generated/DspConstants.h": cpp_dsp_constants_header(dsp_constants),
+        REPO / "inference/src/semantifx_inference/_generated_effects.py": python_module(effects, dsp_constants),
     }
 
 

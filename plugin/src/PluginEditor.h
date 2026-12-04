@@ -1,80 +1,80 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "ui/CaptureStrip.h"
+#include "ui/ChainStrip.h"
+#include "ui/FooterBar.h"
+#include "ui/TopBar.h"
+#include "ui/inspector/ModuleInspector.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-#include <array>
 #include <memory>
-#include <optional>
 
 namespace semantifx
 {
-class CardRack;
-class EqResponseGraph;
-class SemanticLookAndFeel;
-
-class PluginEditor final : public juce::AudioProcessorEditor, private juce::Timer
+class SemantiFXAudioProcessorEditor final : public juce::AudioProcessorEditor,
+                                            public juce::FileDragAndDropTarget,
+                                            private juce::ChangeListener,
+                                            private ui::AnimationClock::Client
 {
 public:
-    explicit PluginEditor (PluginProcessor&);
-    ~PluginEditor() override;
+    static constexpr int kDesignWidth = 1080;
+    static constexpr int kDesignHeight = 680;
 
-    void paint (juce::Graphics&) override;
+    explicit SemantiFXAudioProcessorEditor (SemantiFXAudioProcessor& processorRef, bool connectToEngine = true);
+    ~SemantiFXAudioProcessorEditor() override;
+
+    void paint (juce::Graphics& g) override;
+    void paintOverChildren (juce::Graphics& g) override;
     void resized() override;
-    bool keyPressed (const juce::KeyPress&) override;
+    bool keyPressed (const juce::KeyPress& key) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
+    ui::UiContext& getUiContext() noexcept { return context; }
+    ui::AnimationClock& getAnimationClock() noexcept { return clock; }
+    ui::PopoverOverlay& getOverlay() noexcept { return overlay; }
+    ui::TopBar& getTopBar() noexcept { return topBar; }
+    ui::ChainStrip& getChainStrip() noexcept { return chainStrip; }
+    ui::CaptureStrip& getCaptureStrip() noexcept { return captureStrip; }
+    ui::ModuleInspector& getInspector() noexcept { return inspector; }
+    juce::Component& getScaledRoot() noexcept { return root; }
+
+    void setUiScale (float scale);
+    bool handleEscape();
+    void openAudioSettings();
 
 private:
-    struct ParameterControl
+    class ScaledRoot final : public juce::Component
     {
-        ParameterControl (PluginEditor&, bool restartAnalysisOnDragEnd);
-        void bind (const juce::String& parameterId, const juce::String& displayName,
-                   const juce::String& suffix);
-        void clear();
-
-        PluginEditor& editor;
-        bool restartAnalysisOnDragEnd {};
-        juce::Slider slider;
-        juce::Label label;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    public:
+        void paint (juce::Graphics& g) override;
     };
 
-    void selectSlot (std::optional<slots::Slot>);
-    void refreshSelectedControls();
-    void beginCapture();
-    void beginShape();
-    void beginOptimize();
-    void stopWork();
-    void revertWork();
-    void showTransientStatus (const juce::String&, bool isError);
-    void timerCallback() override;
-    void updateWorkflowState();
+    void changeListenerCallback (juce::ChangeBroadcaster* source) override;
+    void animationTick (double dtSeconds, bool liveFrame) override;
+    juce::Rectangle<int> maximumSize() const;
+    void setTooltipsEnabled (bool enabled);
+    static bool isAudioFile (const juce::String& path);
 
-    PluginProcessor& pluginProcessor;
-    std::unique_ptr<SemanticLookAndFeel> semanticLookAndFeel;
-    std::unique_ptr<CardRack> cardRack;
-    std::unique_ptr<EqResponseGraph> responseGraph;
-    std::array<std::unique_ptr<ParameterControl>, PluginProcessor::maxParametersPerType> controls;
-    std::unique_ptr<ParameterControl> mixControl;
-    std::unique_ptr<ParameterControl> outputControl;
-    std::optional<slots::Slot> selectedSlot;
-    int selectedBand {};
+    SemantiFXAudioProcessor& audioProcessor;
+    ui::SemantiLookAndFeel lookAndFeel;
+    ui::AnimationClock clock;
+    ScaledRoot root;
+    ui::PopoverOverlay overlay;
+    ui::UiContext context;
+    ui::TopBar topBar;
+    ui::CaptureStrip captureStrip;
+    ui::ModuleInspector inspector;
+    ui::ChainStrip chainStrip;
+    ui::FooterBar footer;
+    std::unique_ptr<juce::TooltipWindow> tooltipWindow;
+    bool dropHover { false };
 
-    juce::TextButton importButton { "Import" };
-    std::unique_ptr<juce::FileChooser> fileChooser;
-    juce::TextEditor promptEditor;
-    juce::TextButton captureButton { "Listen 10s" };
-    juce::TextButton shapeButton { "Shape sound" };
-    juce::TextButton optimizeButton { "Optimize chain" };
-    juce::TextButton stopButton { "Stop" };
-    juce::TextButton revertButton { "Revert" };
-    juce::Label workflowStatus;
-    juce::Label emptyHint;
-    juce::String transientStatus;
-    bool transientStatusIsError {};
-    juce::int64 transientStatusExpiry {};
-    juce::TooltipWindow tooltipWindow { this, 650 };
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SemantiFXAudioProcessorEditor)
 };
-} // namespace semantifx
+}

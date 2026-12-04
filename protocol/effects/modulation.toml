@@ -1,0 +1,81 @@
+effect_type = "modulation"
+description = "Pure feed-forward stereo chorus, flanger, and tape wow-and-flutter modulator with organic multi-harmonic drift and stereo phase offset. Creates shimmer, width, lush ensemble detune, and worn cassette pitch warble."
+order = 4
+
+[[parameters]]
+name = "base_delay_ms"
+display_name = "Base Delay"
+unit = "ms"
+min = 1.0
+max = 18.0
+default = 10.0
+neutral = 10.0
+step = 0.01
+scale = "log"
+morph = "none"
+clap_optimizable = false
+
+[[parameters]]
+name = "rate_hz"
+display_name = "Rate"
+unit = "Hz"
+min = 0.15
+max = 6.0
+default = 0.8
+neutral = 0.8
+step = 0.01
+scale = "log"
+morph = "none"
+clap_optimizable = false
+
+[[parameters]]
+name = "depth_cents"
+display_name = "Depth"
+unit = "cents"
+min = 0.0
+max = 45.0
+default = 14.0
+neutral = 0.0
+step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "drift"
+display_name = "Tape Drift"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.25
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "stereo_phase"
+display_name = "Stereo Phase"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.5
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "mix"
+display_name = "Mix"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.45
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true

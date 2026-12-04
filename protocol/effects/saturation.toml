@@ -1,0 +1,93 @@
+effect_type = "saturation"
+description = "2x oversampled multi-topology saturator with tube, tape, and fuzz waveshaping, asymmetry bias, tone filter, smooth grit, and envelope-gated analog hiss. Adds harmonic warmth, crunch, overdrive, fuzz, and lo-fi texture."
+order = 2
+
+[[parameters]]
+name = "drive_db"
+display_name = "Drive"
+unit = "dB"
+min = 0.0
+max = 36.0
+default = 12.0
+neutral = 0.0
+step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "topology"
+display_name = "Topology"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.35
+neutral = 0.35
+step = 0.001
+scale = "linear"
+morph = "none"
+clap_optimizable = true
+
+[[parameters]]
+name = "asymmetry"
+display_name = "Asymmetry"
+unit = "ratio"
+min = -0.4
+max = 0.4
+default = 0.0
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "tone_hz"
+display_name = "Tone"
+unit = "Hz"
+min = 800.0
+max = 18000.0
+default = 12000.0
+neutral = 18000.0
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "grit"
+display_name = "Grit"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.0
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "hiss"
+display_name = "Hiss"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.0
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "mix"
+display_name = "Mix"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.7
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true

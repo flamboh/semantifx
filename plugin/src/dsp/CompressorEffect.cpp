@@ -1,6 +1,7 @@
 #include "CompressorEffect.h"
 
 #include "DenormalGuard.h"
+#include "DspMath.h"
 #include "EffectDefaults.h"
 #include "FiniteAudio.h"
 
@@ -18,67 +19,122 @@ CompressorEffect::CompressorEffect()
 void CompressorEffect::prepare (double newSampleRate, int)
 {
     sampleRate = std::max (newSampleRate, 1.0);
+    smoothCoeff = smoothingAlpha (sampleRate, 0.015);
+    hopSamples = std::max (1, static_cast<int> (std::llround (sampleRate * 0.000333)));
+    dtHop = static_cast<double> (hopSamples) / sampleRate;
     current = targets;
     reset();
 }
 
 void CompressorEffect::reset()
 {
-    gainReductionDb = 0.0;
+    hopPos = 0;
+    hopPeak = 0.0;
+    y1State = 0.0;
+    yLState = 0.0;
+    const double makeupDb = std::clamp (static_cast<double> (current[5]), -6.0, 18.0);
+    const double gInit = std::pow (10.0, makeupDb / 20.0);
+    gStart = gInit;
+    gTarget = gInit;
+    hasProcessed = false;
+    lastGainReductionDb.store (0.0f, std::memory_order_relaxed);
+    lastInputDb.store (-120.0f, std::memory_order_relaxed);
 }
 
 void CompressorEffect::setTargets (const float* values)
 {
+    if (values == nullptr)
+        return;
     std::copy (values, values + parameters, targets.begin());
-    std::copy (targets.begin(), targets.begin() + (parameters - 1), current.begin());
 }
 
 void CompressorEffect::snapSmoothers()
 {
     current = targets;
+    if (! hasProcessed)
+    {
+        const double makeupDb = std::clamp (static_cast<double> (current[5]), -6.0, 18.0);
+        const double gInit = std::pow (10.0, makeupDb / 20.0);
+        gStart = gInit;
+        gTarget = gInit;
+    }
 }
 
 void CompressorEffect::process (float* const* channels, int numChannels, int numSamples)
 {
     DenormalGuard denormalGuard;
-    const auto channelCount = std::clamp (numChannels, 0, 2);
+    const int channelCount = std::clamp (numChannels, 0, 2);
     sanitizeAudio (channels, channelCount, numSamples);
     if (channelCount == 0 || numSamples <= 0)
         return;
 
-    const auto thresholdDb = static_cast<double> (current[0]);
-    const auto ratio = static_cast<double> (current[1]);
-    const auto attackMs = static_cast<double> (current[2]);
-    const auto kneeDb = static_cast<double> (current[3]);
-    const auto blockStartMakeupGainDb = static_cast<double> (current[parameters - 1]);
-    const auto alpha = compressor::attackCoefficient (sampleRate, attackMs);
-    // Threshold, ratio, knee, and attack snap per block; makeup gain is ramped.
+    const bool smoothing = needsSmoothing (current, targets);
+    const double invHop = 1.0 / static_cast<double> (hopSamples);
 
-    for (int sample = 0; sample < numSamples; ++sample)
+    for (int n = 0; n < numSamples; ++n)
     {
-        const auto progress = static_cast<double> (sample + 1)
-                            / static_cast<double> (numSamples);
-        const auto makeupGainDb = blockStartMakeupGainDb
-                                + progress * (static_cast<double> (targets[parameters - 1])
-                                              - blockStartMakeupGainDb);
-        current[parameters - 1] = static_cast<float> (makeupGainDb);
-        double sidechain = 0.0;
-        for (int channel = 0; channel < channelCount; ++channel)
-            if (channels[channel] != nullptr)
-                sidechain += static_cast<double> (channels[channel][sample]);
+        if (smoothing)
+            smoothStep (current, targets, smoothCoeff);
 
-        const auto levelDb = 20.0 * std::log10 (std::max (std::abs (sidechain), 1.0e-8));
-        const auto staticDb = compressor::staticCurveDb (levelDb, thresholdDb, ratio, kneeDb);
-        const auto targetGainReductionDb = staticDb - levelDb;
-        gainReductionDb = (1.0 - alpha) * targetGainReductionDb + alpha * gainReductionDb;
-        if (std::abs (gainReductionDb) < 1.0e-30)
-            gainReductionDb = 0.0;
-        const auto gain = std::pow (10.0, (gainReductionDb + makeupGainDb) / 20.0);
+        const double inL = (channels[0] != nullptr) ? static_cast<double> (channels[0][n]) : 0.0;
+        const double inR = (channelCount >= 2 && channels[1] != nullptr)
+            ? static_cast<double> (channels[1][n])
+            : inL;
 
-        for (int channel = 0; channel < channelCount; ++channel)
-            if (channels[channel] != nullptr)
-                channels[channel][sample] = static_cast<float> (
-                    static_cast<double> (channels[channel][sample]) * gain);
+        const double samplePeak = std::max (std::abs (inL), std::abs (inR));
+        if (samplePeak > hopPeak)
+            hopPeak = samplePeak;
+
+        const double ramp = static_cast<double> (hopPos + 1) * invHop;
+        const double gSample = gStart + ramp * (gTarget - gStart);
+        const double mix = std::clamp (static_cast<double> (current[6]), 0.0, 1.0);
+
+        const double outL = (1.0 - mix) * inL + mix * (inL * gSample);
+        const double outR = (1.0 - mix) * inR + mix * (inR * gSample);
+
+        if (channels[0] != nullptr)
+            channels[0][n] = static_cast<float> (outL);
+        if (channelCount >= 2 && channels[1] != nullptr)
+            channels[1][n] = static_cast<float> (outR);
+
+        hasProcessed = true;
+        ++hopPos;
+
+        if (hopPos >= hopSamples)
+        {
+            const double thresholdDb = std::clamp (static_cast<double> (current[0]), -48.0, 0.0);
+            const double ratio = std::clamp (static_cast<double> (current[1]), 1.0, 20.0);
+            const double attackMs = std::clamp (static_cast<double> (current[2]), 1.0, 100.0);
+            const double releaseMs = std::clamp (static_cast<double> (current[3]), 20.0, 800.0);
+            const double kneeDb = std::clamp (static_cast<double> (current[4]), 1.0, 12.0);
+            const double makeupDb = std::clamp (static_cast<double> (current[5]), -6.0, 18.0);
+
+            const double xDb = 20.0 * std::log10 (std::max (hopPeak, 1e-6));
+            const double slope = 1.0 - 1.0 / ratio;
+            const double over = xDb - thresholdDb;
+            const double halfW = 0.5 * kneeDb;
+
+            double grRaw = 0.0;
+            if (over > halfW)
+                grRaw = slope * over;
+            else if (over >= -halfW)
+                grRaw = slope * ((over + halfW) * (over + halfW)) / (2.0 * kneeDb);
+
+            const double alphaR = std::exp (-dtHop / (releaseMs * 0.001));
+            const double alphaA = std::exp (-dtHop / (attackMs * 0.001));
+
+            y1State = std::max (grRaw, alphaR * y1State);
+            yLState = alphaA * yLState + (1.0 - alphaA) * y1State;
+            lastGainReductionDb.store (static_cast<float> (yLState), std::memory_order_relaxed);
+            lastInputDb.store (static_cast<float> (xDb), std::memory_order_relaxed);
+
+            const double gHop = std::pow (10.0, (-yLState + makeupDb) / 20.0);
+            gStart = gTarget;
+            gTarget = gHop;
+
+            hopPos = 0;
+            hopPeak = 0.0;
+        }
     }
 }
-} // namespace semantifx::dsp
+}

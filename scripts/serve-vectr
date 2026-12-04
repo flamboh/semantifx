@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+python=${SEMANTIFX_PYTHON:-"$repo_dir/inference/.venv/bin/python"}
+
+if [ ! -x "$python" ]; then
+  echo "SemantiFX Python environment not found: $python" >&2
+  exit 1
+fi
+
+exec env PYTHONPATH="$repo_dir/inference/src" "$python" \
+  -m semantifx_inference.server.app \
+  --mode server \
+  --host 0.0.0.0 \
+  --port 8420 \
+  --qwen-device cuda:0 \
+  --dsp-device cuda:1 \
+  "$@"

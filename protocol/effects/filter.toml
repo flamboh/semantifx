@@ -1,0 +1,51 @@
+effect_type = "filter"
+description = "Fixed 24 dB/oct 2-stage Cytomic ZDF state-variable sculpting filter with high-pass and low-pass cutoffs and resonance. Carves extreme bandwidth limits for telephone, radio, underwater, muffled, lo-fi, or tight sub-cleaned tones."
+order = 0
+
+[[parameters]]
+name = "hpf_freq_hz"
+display_name = "High-Pass Frequency"
+unit = "Hz"
+min = 20.0
+max = 4000.0
+default = 20.0
+neutral = 20.0
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "hpf_q"
+display_name = "High-Pass Q"
+unit = "ratio"
+min = 0.5
+max = 4.0
+default = 0.7071
+neutral = 0.7071
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "lpf_freq_hz"
+display_name = "Low-Pass Frequency"
+unit = "Hz"
+min = 300.0
+max = 20000.0
+default = 20000.0
+neutral = 20000.0
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "lpf_q"
+display_name = "Low-Pass Q"
+unit = "ratio"
+min = 0.5
+max = 4.0
+default = 0.7071
+neutral = 0.7071
+scale = "log"
+morph = "log"
+clap_optimizable = true

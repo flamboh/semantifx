@@ -1,0 +1,79 @@
+effect_type = "delay"
+description = "Stereo and ping-pong filtered echo with feedback low-pass damping and high-pass clearing. Produces rhythmic echoes, slapback, dub tape repeats, and wide stereo bounces."
+order = 5
+
+[[parameters]]
+name = "time_ms"
+display_name = "Delay Time"
+unit = "ms"
+min = 35.0
+max = 750.0
+default = 280.0
+neutral = 280.0
+step = 0.1
+scale = "log"
+morph = "none"
+clap_optimizable = false
+
+[[parameters]]
+name = "feedback"
+display_name = "Feedback"
+unit = "ratio"
+min = 0.0
+max = 0.82
+default = 0.35
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "ping_pong"
+display_name = "Ping-Pong"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.4
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "damping_hz"
+display_name = "Feedback Damping"
+unit = "Hz"
+min = 800.0
+max = 16000.0
+default = 4500.0
+neutral = 16000.0
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "highpass_hz"
+display_name = "Feedback High-Pass"
+unit = "Hz"
+min = 60.0
+max = 1500.0
+default = 180.0
+neutral = 60.0
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "mix"
+display_name = "Mix"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.3
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true

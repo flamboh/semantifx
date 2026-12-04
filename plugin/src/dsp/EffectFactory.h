@@ -9,5 +9,5 @@
 namespace semantifx::dsp
 {
 std::unique_ptr<Effect> makeEffect (std::string_view effectType,
-                                    const ReverbResources& reverbResources);
-} // namespace semantifx::dsp
+                                    const ReverbResources& reverbResources = {});
+}

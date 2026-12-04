@@ -31,6 +31,15 @@
           "minLength": 1,
           "maxLength": 200
         },
+        "capture_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "prompt": {
           "type": "string",
           "minLength": 1,
@@ -64,6 +73,15 @@
           "minLength": 1,
           "maxLength": 200
         },
+        "capture_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "prompt": {
           "type": "string",
           "minLength": 1,
@@ -90,18 +108,27 @@
     "chain": {
       "type": "array",
       "minItems": 0,
-      "maxItems": 8,
+      "maxItems": 14,
       "uniqueItems": true,
       "items": {
         "oneOf": [
           {
+            "$ref": "#/$defs/filterChainItem"
+          },
+          {
             "$ref": "#/$defs/eqChainItem"
           },
           {
-            "$ref": "#/$defs/distortionChainItem"
+            "$ref": "#/$defs/saturationChainItem"
           },
           {
             "$ref": "#/$defs/compressorChainItem"
+          },
+          {
+            "$ref": "#/$defs/modulationChainItem"
+          },
+          {
+            "$ref": "#/$defs/delayChainItem"
           },
           {
             "$ref": "#/$defs/reverbChainItem"
@@ -116,13 +143,16 @@
         "backend": {
           "enum": [
             "mock",
-            "clap"
+            "clap",
+            "local",
+            "server"
           ]
         },
         "model": {
           "enum": [
             "ms_clap",
-            "laion_clap"
+            "laion_clap",
+            "fx_clap"
           ]
         },
         "criterion": {
@@ -144,7 +174,8 @@
         "parameter_initialization": {
           "enum": [
             "current",
-            "random"
+            "random",
+            "prior"
           ]
         },
         "parameter_regularization": {
@@ -172,8 +203,67 @@
         "backend": {
           "enum": [
             "mock",
-            "jev"
+            "jev",
+            "prior",
+            "server"
           ]
+        }
+      }
+    },
+    "filterChainItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "effect_type",
+        "parameters"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "effect_type": {
+          "const": "filter"
+        },
+        "bypassed": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "$ref": "#/$defs/filterParameters"
+        }
+      }
+    },
+    "filterParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hpf_freq_hz",
+        "hpf_q",
+        "lpf_freq_hz",
+        "lpf_q"
+      ],
+      "properties": {
+        "hpf_freq_hz": {
+          "type": "number",
+          "minimum": 20.0,
+          "maximum": 4000.0
+        },
+        "hpf_q": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4.0
+        },
+        "lpf_freq_hz": {
+          "type": "number",
+          "minimum": 300.0,
+          "maximum": 20000.0
+        },
+        "lpf_q": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4.0
         }
       }
     },
@@ -193,6 +283,9 @@
         },
         "effect_type": {
           "const": "eq"
+        },
+        "bypassed": {
+          "type": "boolean"
         },
         "parameters": {
           "$ref": "#/$defs/eqParameters"
@@ -225,97 +318,97 @@
       "properties": {
         "low_shelf_gain_db": {
           "type": "number",
-          "minimum": -20.0,
-          "maximum": 20.0
+          "minimum": -18.0,
+          "maximum": 18.0
         },
         "low_shelf_cutoff_freq": {
           "type": "number",
           "minimum": 20.0,
-          "maximum": 2000.0
+          "maximum": 1000.0
         },
         "low_shelf_q_factor": {
           "type": "number",
-          "minimum": 0.1,
-          "maximum": 6.0
+          "minimum": 0.4,
+          "maximum": 2.0
         },
         "band0_gain_db": {
           "type": "number",
-          "minimum": -20.0,
-          "maximum": 20.0
+          "minimum": -18.0,
+          "maximum": 18.0
         },
         "band0_cutoff_freq": {
           "type": "number",
-          "minimum": 80.0,
-          "maximum": 2000.0
+          "minimum": 60.0,
+          "maximum": 1500.0
         },
         "band0_q_factor": {
           "type": "number",
-          "minimum": 0.1,
+          "minimum": 0.4,
           "maximum": 6.0
         },
         "band1_gain_db": {
           "type": "number",
-          "minimum": -20.0,
-          "maximum": 20.0
+          "minimum": -18.0,
+          "maximum": 18.0
         },
         "band1_cutoff_freq": {
           "type": "number",
-          "minimum": 2000.0,
-          "maximum": 8000.0
+          "minimum": 250.0,
+          "maximum": 4000.0
         },
         "band1_q_factor": {
           "type": "number",
-          "minimum": 0.1,
+          "minimum": 0.4,
           "maximum": 6.0
         },
         "band2_gain_db": {
           "type": "number",
-          "minimum": -20.0,
-          "maximum": 20.0
+          "minimum": -18.0,
+          "maximum": 18.0
         },
         "band2_cutoff_freq": {
           "type": "number",
-          "minimum": 8000.0,
-          "maximum": 12000.0
+          "minimum": 1000.0,
+          "maximum": 8000.0
         },
         "band2_q_factor": {
           "type": "number",
-          "minimum": 0.1,
+          "minimum": 0.4,
           "maximum": 6.0
         },
         "band3_gain_db": {
           "type": "number",
-          "minimum": -20.0,
-          "maximum": 20.0
+          "minimum": -18.0,
+          "maximum": 18.0
         },
         "band3_cutoff_freq": {
           "type": "number",
-          "minimum": 12000.0,
-          "maximum": 21050.0
+          "minimum": 3000.0,
+          "maximum": 16000.0
         },
         "band3_q_factor": {
           "type": "number",
-          "minimum": 0.1,
+          "minimum": 0.4,
           "maximum": 6.0
         },
         "high_shelf_gain_db": {
           "type": "number",
-          "minimum": -20.0,
-          "maximum": 20.0
+          "minimum": -18.0,
+          "maximum": 18.0
         },
         "high_shelf_cutoff_freq": {
           "type": "number",
-          "minimum": 4000.0,
-          "maximum": 21050.0
+          "minimum": 2000.0,
+          "maximum": 18000.0
         },
         "high_shelf_q_factor": {
           "type": "number",
-          "minimum": 0.1,
-          "maximum": 6.0
+          "minimum": 0.4,
+          "maximum": 2.0
         }
       }
     },
-    "distortionChainItem": {
+    "saturationChainItem": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -330,37 +423,58 @@
           "maxLength": 64
         },
         "effect_type": {
-          "const": "distortion"
+          "const": "saturation"
+        },
+        "bypassed": {
+          "type": "boolean"
         },
         "parameters": {
-          "$ref": "#/$defs/distortionParameters"
+          "$ref": "#/$defs/saturationParameters"
         }
       }
     },
-    "distortionParameters": {
+    "saturationParameters": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "drive_db",
-        "character",
-        "tone_db",
+        "topology",
+        "asymmetry",
+        "tone_hz",
+        "grit",
+        "hiss",
         "mix"
       ],
       "properties": {
         "drive_db": {
           "type": "number",
           "minimum": 0.0,
-          "maximum": 48.0
+          "maximum": 36.0
         },
-        "character": {
+        "topology": {
           "type": "number",
           "minimum": 0.0,
           "maximum": 1.0
         },
-        "tone_db": {
+        "asymmetry": {
           "type": "number",
-          "minimum": -12.0,
-          "maximum": 12.0
+          "minimum": -0.4,
+          "maximum": 0.4
+        },
+        "tone_hz": {
+          "type": "number",
+          "minimum": 800.0,
+          "maximum": 18000.0
+        },
+        "grit": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "hiss": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
         },
         "mix": {
           "type": "number",
@@ -386,6 +500,9 @@
         "effect_type": {
           "const": "compressor"
         },
+        "bypassed": {
+          "type": "boolean"
+        },
         "parameters": {
           "$ref": "#/$defs/compressorParameters"
         }
@@ -398,13 +515,15 @@
         "threshold_db",
         "ratio",
         "attack_ms",
+        "release_ms",
         "knee_db",
-        "makeup_gain_db"
+        "makeup_db",
+        "mix"
       ],
       "properties": {
         "threshold_db": {
           "type": "number",
-          "minimum": -60.0,
+          "minimum": -48.0,
           "maximum": 0.0
         },
         "ratio": {
@@ -414,18 +533,166 @@
         },
         "attack_ms": {
           "type": "number",
-          "minimum": 5.0,
+          "minimum": 1.0,
           "maximum": 100.0
+        },
+        "release_ms": {
+          "type": "number",
+          "minimum": 20.0,
+          "maximum": 800.0
         },
         "knee_db": {
           "type": "number",
           "minimum": 1.0,
           "maximum": 12.0
         },
-        "makeup_gain_db": {
+        "makeup_db": {
+          "type": "number",
+          "minimum": -6.0,
+          "maximum": 18.0
+        },
+        "mix": {
           "type": "number",
           "minimum": 0.0,
-          "maximum": 12.0
+          "maximum": 1.0
+        }
+      }
+    },
+    "modulationChainItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "effect_type",
+        "parameters"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "effect_type": {
+          "const": "modulation"
+        },
+        "bypassed": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "$ref": "#/$defs/modulationParameters"
+        }
+      }
+    },
+    "modulationParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "base_delay_ms",
+        "rate_hz",
+        "depth_cents",
+        "drift",
+        "stereo_phase",
+        "mix"
+      ],
+      "properties": {
+        "base_delay_ms": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 18.0
+        },
+        "rate_hz": {
+          "type": "number",
+          "minimum": 0.15,
+          "maximum": 6.0
+        },
+        "depth_cents": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 45.0
+        },
+        "drift": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "stereo_phase": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "mix": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
+    },
+    "delayChainItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "effect_type",
+        "parameters"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "effect_type": {
+          "const": "delay"
+        },
+        "bypassed": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "$ref": "#/$defs/delayParameters"
+        }
+      }
+    },
+    "delayParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "time_ms",
+        "feedback",
+        "ping_pong",
+        "damping_hz",
+        "highpass_hz",
+        "mix"
+      ],
+      "properties": {
+        "time_ms": {
+          "type": "number",
+          "minimum": 35.0,
+          "maximum": 750.0
+        },
+        "feedback": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 0.82
+        },
+        "ping_pong": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "damping_hz": {
+          "type": "number",
+          "minimum": 800.0,
+          "maximum": 16000.0
+        },
+        "highpass_hz": {
+          "type": "number",
+          "minimum": 60.0,
+          "maximum": 1500.0
+        },
+        "mix": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
         }
       }
     },
@@ -446,6 +713,9 @@
         "effect_type": {
           "const": "reverb"
         },
+        "bypassed": {
+          "type": "boolean"
+        },
         "parameters": {
           "$ref": "#/$defs/reverbParameters"
         }
@@ -455,17 +725,35 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "decay",
+        "predelay_ms",
+        "size",
+        "decay_s",
         "damping",
+        "width",
         "mix"
       ],
       "properties": {
-        "decay": {
+        "predelay_ms": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 120.0
+        },
+        "size": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 1.0
+        },
+        "decay_s": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 4.5
+        },
+        "damping": {
           "type": "number",
           "minimum": 0.0,
           "maximum": 1.0
         },
-        "damping": {
+        "width": {
           "type": "number",
           "minimum": 0.0,
           "maximum": 1.0

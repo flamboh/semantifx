@@ -1,51 +1,94 @@
-# SemantiFX-owned compressor definition. See eq.toml for the field reference.
 effect_type = "compressor"
-description = "Dynamic range compressor with threshold, ratio, attack, soft knee, and makeup gain. Evens out level differences to add punch, tightness, sustain, glue, consistency, and perceived loudness, or to tame peaks and control dynamics."
-order = 2
+description = "Causal stereo-linked Giannoulis decoupled peak VCA compressor with soft knee, makeup gain, and parallel mix. Shapes punch, snap, sustain, glue, dynamic control, and perceived density."
+order = 3
 
 [[parameters]]
 name = "threshold_db"
-display_name = "Compressor Threshold"
+display_name = "Threshold"
 unit = "dB"
-min = -60.0
+min = -48.0
 max = 0.0
-default = -20.0
+default = -18.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
 
 [[parameters]]
 name = "ratio"
-display_name = "Compressor Ratio"
+display_name = "Ratio"
 unit = "ratio"
 min = 1.0
 max = 20.0
 default = 4.0
+neutral = 1.0
 step = 0.01
 scale = "log"
+morph = "log"
+clap_optimizable = true
 
 [[parameters]]
 name = "attack_ms"
-display_name = "Compressor Attack"
+display_name = "Attack"
 unit = "ms"
-min = 5.0
+min = 1.0
 max = 100.0
-default = 20.0
+default = 15.0
+neutral = 15.0
 step = 0.1
 scale = "log"
+morph = "none"
+clap_optimizable = false
+
+[[parameters]]
+name = "release_ms"
+display_name = "Release"
+unit = "ms"
+min = 20.0
+max = 800.0
+default = 120.0
+neutral = 120.0
+step = 0.1
+scale = "log"
+morph = "none"
+clap_optimizable = false
 
 [[parameters]]
 name = "knee_db"
-display_name = "Compressor Knee"
+display_name = "Knee"
 unit = "dB"
 min = 1.0
 max = 12.0
 default = 6.0
+neutral = 6.0
 step = 0.1
+scale = "linear"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
-name = "makeup_gain_db"
-display_name = "Compressor Makeup"
+name = "makeup_db"
+display_name = "Makeup Gain"
 unit = "dB"
-min = 0.0
-max = 12.0
+min = -6.0
+max = 18.0
 default = 0.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = false
+
+[[parameters]]
+name = "mix"
+display_name = "Mix"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 1.0
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true

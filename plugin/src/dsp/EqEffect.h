@@ -2,8 +2,6 @@
 
 #include "Effect.h"
 
-#include "../EqMath.h"
-
 #include <array>
 
 namespace semantifx::dsp
@@ -23,32 +21,49 @@ public:
     int parameterCount() const override { return parameters; }
 
 private:
+    struct Coefficients
+    {
+        double b0 { 1.0 };
+        double b1 {};
+        double b2 {};
+        double a1 {};
+        double a2 {};
+    };
+
     class Biquad
     {
     public:
-        void setCoefficients (const eq::Coefficients& next) noexcept { coefficients = next; }
-        void reset() noexcept { z1 = z2 = 0.0; }
-
-        float process (float input) noexcept
+        void setCoefficients (const Coefficients& next) noexcept { coeff = next; }
+        void reset() noexcept
         {
-            const auto output = coefficients.b0 * static_cast<double> (input) + z1;
-            z1 = coefficients.b1 * static_cast<double> (input)
-               - coefficients.a1 * output + z2;
-            z2 = coefficients.b2 * static_cast<double> (input)
-               - coefficients.a2 * output;
-            return static_cast<float> (output);
+            z1 = 0.0;
+            z2 = 0.0;
+        }
+
+        double process (double input) noexcept
+        {
+            const double output = coeff.b0 * input + z1;
+            z1 = coeff.b1 * input - coeff.a1 * output + z2;
+            z2 = coeff.b2 * input - coeff.a2 * output;
+            return output;
         }
 
     private:
-        eq::Coefficients coefficients;
-        double z1 {}, z2 {};
+        Coefficients coeff;
+        double z1 {};
+        double z2 {};
     };
+
+    static Coefficients makePeaking (double sr, double freq, double q, double gainDb) noexcept;
+    static Coefficients makeLowShelf (double sr, double freq, double q, double gainDb) noexcept;
+    static Coefficients makeHighShelf (double sr, double freq, double q, double gainDb) noexcept;
 
     void updateCoefficients (const std::array<float, parameters>& values) noexcept;
 
-    double sampleRate { 44100.0 };
+    double sampleRate { 48000.0 };
+    double smoothCoeff { 1.0 };
     std::array<float, parameters> targets {};
     std::array<float, parameters> current {};
-    std::array<std::array<Biquad, 2>, 6> filters;
+    std::array<std::array<Biquad, 2>, 6> filters {};
 };
-} // namespace semantifx::dsp
+}

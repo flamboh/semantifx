@@ -1,46 +1,41 @@
 # SemantiFX
 
 SemantiFX turns a natural-language description of a desired sound into an
-editable configuration for a supplied audio-effect chain.
+editable, real-time audio-effect chain inside a DAW plugin.
 
 ## Language
 
 **Target prompt**:
 A natural-language description of how the processed audio should sound.
-_Avoid_: Command, instruction
+_Avoid_: Command, instruction (for Shape mode)
+
+**Refinement prompt**:
+A relative adjustment applied to the currently audible effect chain (e.g., *"warmer, less reverb, slightly cleaner"*).
 
 **Effect type**:
-A kind of audio processor, such as an equalizer, distortion, or reverb.
+One of the seven studio audio processors in the SemantiFX catalogue: `filter`, `eq`, `saturation`, `compressor`, `modulation`, `delay`, or `reverb`.
 _Avoid_: Effect when the distinction between a kind and an occurrence matters
 
 **Effect instance**:
-One identifiable occurrence of an effect type in a chain. Multiple instances
-may have the same effect type but retain separate identities and parameters.
-
-**Effect catalogue**:
-The set of effect types the assembler may select from and the optimizer can
-run. Each entry carries a protocol definition, a Jev description, and matching
-Python and C++ implementations.
-_Avoid_: Registry, schema, supported effects
+One identifiable occurrence of an effect type in a chain (`eq-1`, `eq-2`, etc.). Up to two instances per effect type (14 fixed host-automatable slots total).
 
 **Effect chain**:
-An ordered sequence of effect instances through which audio is processed.
+An ordered sequence of effect instances through which stereo audio is processed.
 _Avoid_: Model, preset
 
 **Chain configuration**:
-The complete parameter state of an effect chain at a point in time.
+The complete parameter state of an effect chain at a point in time, including global Amount and limiter settings.
 _Avoid_: Preset when the configuration has not been intentionally saved for reuse
 
-**Chain optimization**:
-The search for a chain configuration whose processed audio aligns with a target
-prompt while the chain's effect instances and order remain fixed.
-_Avoid_: Chain generation, chain assembly
-
 **Chain assembly**:
-The selection, number, and ordering of effect instances in an effect chain.
-It is distinct from optimizing the parameters of an existing chain.
+The selection, count, and ordering of effect instances in an effect chain.
+
+**Chain optimization**:
+The search for parameter values whose processed audio aligns with a target prompt while effect instances and order remain fixed.
 
 **Suggestion**:
-An optimized chain configuration offered as an editable starting point rather
-than an authoritative result.
+A previewed chain configuration offered as an editable starting point (explicitly accepted or implicitly committed on edit) rather than an authoritative result.
 _Avoid_: Answer, final result
+
+**Amount**:
+A non-destructive global morph (0–100%) scaling parameters between their protocol-defined `neutral` values and their set values without overwriting host parameters.

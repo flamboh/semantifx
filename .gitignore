@@ -25,4 +25,6 @@ __pycache__/
 web/node_modules/
 web/dist/
 !web/public/*.wav
+!plugin/assets/loops/*.wav
+plugin/tests/fixtures/parity_v2/
 .venv

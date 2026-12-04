@@ -1,31 +1,81 @@
-# Frozen-noise reverb definition. See eq.toml for the field reference.
 effect_type = "reverb"
-description = "Reverb with decay time, tonal damping, and a loudness-compensated equal-power wet/dry mix that adds a diffuse tail after the dry sound. Creates space, ambience, depth, distance, room, hall, church, wash, and dreaminess; longer decays sound bigger and further away."
-order = 3
+description = "Procedural 8-band stereo acoustic space with pre-delay, early reflections, frequency-dependent decay, stereo width, and equal-power wet/dry mix. Builds tight rooms, jazz clubs, concert halls, cathedrals, and ambient washes."
+order = 6
 
 [[parameters]]
-name = "decay"
-display_name = "Reverb Decay"
-unit = "ratio"
+name = "predelay_ms"
+display_name = "Pre-Delay"
+unit = "ms"
 min = 0.0
+max = 120.0
+default = 18.0
+neutral = 18.0
+step = 0.1
+scale = "linear"
+morph = "none"
+clap_optimizable = false
+
+[[parameters]]
+name = "size"
+display_name = "Room Size"
+unit = "ratio"
+min = 0.1
 max = 1.0
-default = 0.5
+default = 0.55
+neutral = 0.55
 step = 0.001
+scale = "linear"
+morph = "none"
+clap_optimizable = true
+
+[[parameters]]
+name = "decay_s"
+display_name = "Decay Time"
+unit = "s"
+min = 0.2
+max = 4.5
+default = 1.6
+neutral = 1.6
+step = 0.01
+scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "damping"
-display_name = "Reverb Damping"
+display_name = "High Damping"
 unit = "ratio"
 min = 0.0
 max = 1.0
-default = 0.3
+default = 0.4
+neutral = 0.4
 step = 0.001
+scale = "linear"
+morph = "none"
+clap_optimizable = true
+
+[[parameters]]
+name = "width"
+display_name = "Stereo Width"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.85
+neutral = 0.85
+step = 0.001
+scale = "linear"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "mix"
-display_name = "Reverb Mix"
+display_name = "Mix"
 unit = "ratio"
 min = 0.0
 max = 1.0
 default = 0.3
+neutral = 0.0
 step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true

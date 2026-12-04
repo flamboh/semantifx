@@ -1,173 +1,225 @@
-# Six-band parametric EQ definition. scripts/gen turns this into the protocol
-# schemas, the plugin parameter table, and the inference chain schema.
-#
-# Effect fields: effect_type, description (the Jev state description), and
-# order (the catalogue order). Per-parameter fields: name (protocol
-# identifier), display_name (host UI), unit, min/max/default (physical values),
-# and optionally step (0 = continuous) and scale = "log" (host normalization
-# skewed toward sqrt(min * max)).
 effect_type = "eq"
-description = "Six-band parametric equalizer with a low shelf, four peaking bands, and a high shelf. Boosts or cuts frequency ranges to shape brightness, warmth, body, presence, harshness, mud, thinness, and clarity."
-order = 0
+description = "Six-band musical parametric equalizer with a low shelf, four overlapping peaking bands, and a high shelf. Shapes tonal balance, warmth, body, presence, air, clarity, mud, and harshness."
+order = 1
 
 [[parameters]]
 name = "low_shelf_gain_db"
 display_name = "Low Shelf Gain"
 unit = "dB"
-min = -20.0
-max = 20.0
+min = -18.0
+max = 18.0
 default = 0.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
 
 [[parameters]]
 name = "low_shelf_cutoff_freq"
 display_name = "Low Shelf Frequency"
 unit = "Hz"
 min = 20.0
-max = 2000.0
-default = 200.0
+max = 1000.0
+default = 120.0
+neutral = 120.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "low_shelf_q_factor"
 display_name = "Low Shelf Q"
 unit = "ratio"
-min = 0.1
-max = 6.0
+min = 0.4
+max = 2.0
 default = 0.7071
+neutral = 0.7071
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band0_gain_db"
 display_name = "Low Mid Gain"
 unit = "dB"
-min = -20.0
-max = 20.0
+min = -18.0
+max = 18.0
 default = 0.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
 
 [[parameters]]
 name = "band0_cutoff_freq"
 display_name = "Low Mid Frequency"
 unit = "Hz"
-min = 80.0
-max = 2000.0
-default = 500.0
+min = 60.0
+max = 1500.0
+default = 300.0
+neutral = 300.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band0_q_factor"
 display_name = "Low Mid Q"
 unit = "ratio"
-min = 0.1
+min = 0.4
 max = 6.0
-default = 0.7071
+default = 1.0
+neutral = 1.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band1_gain_db"
 display_name = "Mid Gain"
 unit = "dB"
-min = -20.0
-max = 20.0
+min = -18.0
+max = 18.0
 default = 0.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
 
 [[parameters]]
 name = "band1_cutoff_freq"
 display_name = "Mid Frequency"
 unit = "Hz"
-min = 2000.0
-max = 8000.0
-default = 3500.0
+min = 250.0
+max = 4000.0
+default = 1000.0
+neutral = 1000.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band1_q_factor"
 display_name = "Mid Q"
 unit = "ratio"
-min = 0.1
+min = 0.4
 max = 6.0
-default = 0.7071
+default = 1.0
+neutral = 1.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band2_gain_db"
-display_name = "High Mid Gain"
+display_name = "Presence Gain"
 unit = "dB"
-min = -20.0
-max = 20.0
+min = -18.0
+max = 18.0
 default = 0.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
 
 [[parameters]]
 name = "band2_cutoff_freq"
-display_name = "High Mid Frequency"
+display_name = "Presence Frequency"
 unit = "Hz"
-min = 8000.0
-max = 12000.0
-default = 9000.0
+min = 1000.0
+max = 8000.0
+default = 3000.0
+neutral = 3000.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band2_q_factor"
-display_name = "High Mid Q"
+display_name = "Presence Q"
 unit = "ratio"
-min = 0.1
+min = 0.4
 max = 6.0
-default = 0.7071
+default = 1.0
+neutral = 1.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band3_gain_db"
-display_name = "Air Gain"
+display_name = "Brilliance Gain"
 unit = "dB"
-min = -20.0
-max = 20.0
+min = -18.0
+max = 18.0
 default = 0.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
 
 [[parameters]]
 name = "band3_cutoff_freq"
-display_name = "Air Frequency"
+display_name = "Brilliance Frequency"
 unit = "Hz"
-min = 12000.0
-max = 21050.0
-default = 14000.0
+min = 3000.0
+max = 16000.0
+default = 7000.0
+neutral = 7000.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "band3_q_factor"
-display_name = "Air Q"
+display_name = "Brilliance Q"
 unit = "ratio"
-min = 0.1
+min = 0.4
 max = 6.0
-default = 0.7071
+default = 1.0
+neutral = 1.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "high_shelf_gain_db"
 display_name = "High Shelf Gain"
 unit = "dB"
-min = -20.0
-max = 20.0
+min = -18.0
+max = 18.0
 default = 0.0
+neutral = 0.0
 step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
 
 [[parameters]]
 name = "high_shelf_cutoff_freq"
 display_name = "High Shelf Frequency"
 unit = "Hz"
-min = 4000.0
-max = 21050.0
-default = 12000.0
+min = 2000.0
+max = 18000.0
+default = 10000.0
+neutral = 10000.0
 scale = "log"
+morph = "none"
+clap_optimizable = true
 
 [[parameters]]
 name = "high_shelf_q_factor"
 display_name = "High Shelf Q"
 unit = "ratio"
-min = 0.1
-max = 6.0
+min = 0.4
+max = 2.0
 default = 0.7071
+neutral = 0.7071
 scale = "log"
+morph = "none"
+clap_optimizable = true

@@ -1,25 +1,17 @@
 #pragma once
 
 #include "Effect.h"
-
-#include "ReverbMath.h"
+#include "../generated/DspConstants.h"
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <vector>
 
 namespace semantifx::dsp
 {
-class Convolver;
-
-struct ReverbResources
-{
-    const char* noiseTablePath {};
-    std::function<std::unique_ptr<Convolver>()> convolverFactory;
-};
-
 class Convolver
 {
 public:
@@ -30,32 +22,50 @@ public:
     virtual void process (float* const* channels, int numChannels, int numSamples) = 0;
 };
 
-class DirectConvolver final : public Convolver
+struct ReverbResources
+{
+    const char* noiseTablePath {};
+    std::function<std::unique_ptr<Convolver>()> convolverFactory;
+};
+
+struct ReverbBasis
+{
+    double sampleRate {};
+    int irLength {};
+    std::array<std::array<std::vector<float>, 2>, kReverbBandCount> bands;
+};
+
+class PartitionedFftConvolver final : public Convolver
 {
 public:
+    PartitionedFftConvolver();
+    ~PartitionedFftConvolver() override;
+
     void prepare (double sampleRate, int maxBlock, int numChannels) override;
     void setImpulseResponse (const float* const* irChannels, int irLength) override;
     void reset() override;
     void process (float* const* channels, int numChannels, int numSamples) override;
 
 private:
-    int configuredChannels { 2 };
-    int impulseLength {};
-    size_t writePosition {};
-    std::array<std::vector<float>, reverb::kNumChannels> impulse;
-    std::array<std::vector<float>, reverb::kNumChannels> history;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 class ReverbEffect final : public Effect
 {
 public:
-    static constexpr int parameters = 3;
+    static constexpr int parameters = 6;
+    static constexpr int kNumChannels = 2;
 
-    explicit ReverbEffect (const char* noiseTablePath = nullptr);
-    ReverbEffect (std::unique_ptr<Convolver> convolver, const char* noiseTablePath = nullptr);
+    explicit ReverbEffect (std::unique_ptr<Convolver> convolver = nullptr);
 
-    bool loadNoiseTable (const char* path);
+    static std::shared_ptr<const ReverbBasis> getOrCreateBasis (double sampleRate);
+    static void synthesizeImpulseResponse (const ReverbBasis& basis,
+                                           const std::array<float, 5>& irParams,
+                                           std::array<std::vector<float>, 2>& outIr);
+
     bool impulseResponseDirty() const noexcept { return dirty.load (std::memory_order_acquire); }
+    void syncAtomicIrTargets (const float* values) noexcept;
     void rebuildImpulseResponse();
 
     void prepare (double sampleRate, int maxBlockSize) override;
@@ -66,20 +76,20 @@ public:
     int parameterCount() const override { return parameters; }
 
 private:
-    std::atomic<double> sampleRate { reverb::kSampleRate };
-    int maxBlockSize {};
+    std::atomic<double> sampleRate { 48000.0 };
+    double smoothCoeff { 1.0 };
+    int maxBlockSize { 512 };
+    std::shared_ptr<const ReverbBasis> basis;
     std::array<float, parameters> targets {};
     std::array<float, parameters> current {};
     std::array<std::atomic<float>, parameters> targetValues {};
-    std::array<std::vector<float>, reverb::kNumChannels> noise;
-    std::array<std::vector<float>, reverb::kNumChannels> impulse;
-    std::array<std::vector<float>, reverb::kNumChannels> dry;
+    std::array<std::atomic<float>, 5> lastBuiltIrParams {};
+    std::array<std::vector<float>, 2> impulse;
+    std::array<std::vector<float>, 2> dryBuffer;
+    std::array<std::vector<float>, 2> wetBuffer;
     std::unique_ptr<Convolver> convolver;
-    bool hasNoiseTable {};
     std::atomic<bool> dirty { false };
     std::atomic<bool> impulseReady { false };
-    std::atomic<float> lastBuiltDecay { 0.0f };
-    std::atomic<float> lastBuiltDamping { 0.0f };
-    std::atomic<bool> hasBuiltMacros { false };
+    std::atomic<bool> hasBuiltIr { false };
 };
-} // namespace semantifx::dsp
+}

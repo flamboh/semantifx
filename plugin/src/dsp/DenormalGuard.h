@@ -9,7 +9,6 @@
 
 namespace semantifx::dsp
 {
-/** Keeps denormal handling local to standalone DSP calls without depending on JUCE. */
 class DenormalGuard final
 {
 public:
@@ -48,4 +47,4 @@ private:
 #endif
     bool active {};
 };
-} // namespace semantifx::dsp
+}

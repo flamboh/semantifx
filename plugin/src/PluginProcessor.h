@@ -1,9 +1,15 @@
 #pragma once
 
-#include "AnalysisResult.h"
 #include "CaptureBuffer.h"
+#include "JuceConvolver.h"
 #include "SlotPool.h"
-#include "dsp/EffectFactory.h"
+#include "dsp/ConstantLatencyPad.h"
+#include "dsp/TruePeakLimiter.h"
+#include "engine/AudioTelemetry.h"
+#include "engine/AuditionPlayer.h"
+#include "engine/ChainEngine.h"
+#include "engine/EditorModel.h"
+#include "engine/EngineClient.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
@@ -12,69 +18,47 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <optional>
+#include <mutex>
+#include <string>
+#include <vector>
 
 namespace semantifx
 {
-class DevelopmentAnalysisRunner;
-
-enum class DevelopmentAnalysisState
+namespace paramIds
 {
-    idle,
-    assembling,
-    running,
-    cancelling,
-    applying,
-    succeeded,
-    failed,
-    cancelled
-};
-
-namespace parameter
-{
-inline constexpr auto outputGain = "outputGain";
-inline constexpr auto mix = "mix";
-inline constexpr auto bypass = "bypass";
-
-inline juce::String slotParameterId (slots::Slot slot, int parameterIndex)
-{
-    return juce::String { slots::parameterId (slot, parameterIndex) };
+inline constexpr const char* kAmount = "amount";
+inline constexpr const char* kLimiterEnabled = "limiter_enabled";
+inline constexpr const char* kLimiterCeiling = "limiter_ceiling";
+inline constexpr const char* kAbDry = "ab_dry";
 }
 
-inline juce::String slotBypassId (slots::Slot slot)
-{
-    return juce::String { slots::bypassId (slot) };
-}
-} // namespace parameter
-
-class PluginProcessor final : public juce::AudioProcessor, private juce::Timer
+class SemantiFXAudioProcessor final
+    : public juce::AudioProcessor,
+      public juce::ChangeBroadcaster,
+      private juce::AudioProcessorValueTreeState::Listener,
+      private juce::Timer
 {
 public:
-    static constexpr int maxParametersPerType = 18;
+    SemantiFXAudioProcessor();
+    ~SemantiFXAudioProcessor() override;
 
-    struct Snapshot
-    {
-        slots::Composition composition;
-        std::array<std::array<float, maxParametersPerType>, slots::kSlotCount> values {};
-        std::array<float, slots::kSlotCount> bypass {};
-    };
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    static float ceilingChoiceToDb (int choiceIndex) noexcept;
+    static int ceilingDbToChoice (float db) noexcept;
 
-    PluginProcessor();
-    ~PluginProcessor() override;
-
-    void prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock) override;
-    void releaseResources() override {}
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
-    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return JucePlugin_Name; }
+    const juce::String getName() const override { return "Semantifx"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override;
+    double getTailLengthSeconds() const override { return 4.65; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -82,84 +66,187 @@ public:
     const juce::String getProgramName (int) override { return {}; }
     void changeProgramName (int, const juce::String&) override {}
 
-    void getStateInformation (juce::MemoryBlock&) override;
-    void setStateInformation (const void*, int) override;
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
 
-    slots::Composition getComposition() const;
-    void setComposition (const slots::Composition& composition);
-    bool addSlot (int effectTypeIndex);
-    bool removeSlot (slots::Slot slot);
-    bool moveSlot (int from, int to);
+    juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
+    const juce::AudioProcessorValueTreeState& getAPVTS() const noexcept { return apvts; }
 
-    float getSlotParameterValue (slots::Slot slot, int parameterIndex) const noexcept;
-    juce::RangedAudioParameter* getSlotParameter (slots::Slot slot, int parameterIndex) const;
-    void setSlotParameterValue (slots::Slot slot, int parameterIndex, double value,
-                                bool notifyHost = true);
-    bool isSlotBypassed (slots::Slot slot) const noexcept;
-    void setSlotBypassed (slots::Slot slot, bool bypassed);
-    int getSoloSlot() const noexcept { return soloSlot.load (std::memory_order_acquire); }
-    void setSoloSlot (int slotIndex) noexcept;
-    void scheduleActiveAnalysisRestart() noexcept;
+    CaptureBuffer& getCaptureBuffer() noexcept { return captureBuffer; }
+    const CaptureBuffer& getCaptureBuffer() const noexcept { return captureBuffer; }
 
-    /** Applies a successful analysis result for the current chain on the message thread. */
-    juce::Result applyAnalysisResultJson (const juce::String& json);
-    juce::Result startDevelopmentCapture();
-    void stopDevelopmentWork (bool revertToPreRun);
-    CaptureBuffer::State getCaptureState() const noexcept { return captureBuffer.getState(); }
-    float getCaptureProgress() const noexcept { return captureBuffer.getProgress(); }
-    juce::Result startDevelopmentShape (const juce::String& prompt, int iterations = 600);
-    juce::Result startDevelopmentOptimization (const juce::String& prompt, int iterations = 600);
-    juce::Result startDevelopmentAnalysis (const juce::String& prompt, int iterations = 600)
-    {
-        return startDevelopmentOptimization (prompt, iterations);
-    }
-    DevelopmentAnalysisState getDevelopmentAnalysisState() const noexcept;
-    juce::String getDevelopmentStatus() const;
-    std::optional<protocol::AnalysisProgress> getDevelopmentProgress() const;
-    juce::String getLastAppliedDirection() const;
+    engine::AudioTelemetry& getAudioTelemetry() noexcept { return telemetry; }
+    const engine::AudioTelemetry& getAudioTelemetry() const noexcept { return telemetry; }
 
-    juce::AudioProcessorValueTreeState parameters;
-    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    engine::AuditionPlayer& getAuditionPlayer() noexcept { return auditionPlayer; }
+    const engine::AuditionPlayer& getAuditionPlayer() const noexcept { return auditionPlayer; }
+
+    engine::EngineClient& getEngineClient() noexcept { return engineClient; }
+
+    bool isStandaloneMode() const noexcept { return wrapperType == wrapperType_Standalone; }
+
+    engine::ChainState getAudibleChainState() const;
+    engine::ChainState getCommittedChainState() const;
+    bool isPreviewActive() const;
+    engine::PreviewMeta getPreviewMeta() const;
+    engine::ActiveRequest getActiveRequest() const;
+    std::vector<engine::HistoryEntry> getHistorySnapshot() const;
+    std::vector<float> getLatencyHistorySnapshot() const;
+    int getSelectedSlotIndex() const;
+    void setSelectedSlotIndex (int slotIndex);
+
+    bool canUndo() const;
+    bool canRedo() const;
+    bool undo();
+    bool redo();
+    bool commitPreview();
+    bool discardPreview();
+    bool recallHistoryEntry (std::size_t index);
+
+    void beginEditGesture();
+    void endEditGesture();
+    bool setSlotParameter (int slotIndex, int paramIndex, float value, bool pushUndo = true);
+    bool setAmount (float value, bool pushUndo = true);
+    std::optional<slots::Slot> addSlot (int typeIndex);
+    bool removeSlot (int slotIndex);
+    bool moveSlot (int fromIndex, int toIndex);
+    bool toggleSlotBypass (int slotIndex);
+    bool revertSlotToCommitted (int slotIndex);
+    void clearChain();
+    void setAbMakeupDb (float db);
+
+    void setAbDry (bool dry);
+    bool isAbDry() const noexcept;
+    void setLimiterEnabled (bool enabled);
+    bool isLimiterEnabled() const noexcept;
+    void setLimiterCeilingDb (float db);
+    float getLimiterCeilingDb() const noexcept;
+
+    engine::EngineMode getEngineMode() const;
+    void setEngineMode (engine::EngineMode mode);
+    std::string getServerUrl() const;
+    void setServerUrl (const std::string& url);
+    std::string getLocalUrl() const;
+    void setLocalUrl (const std::string& url);
+    bool getUploadConsent() const;
+    void setUploadConsent (bool consent);
+    bool getFallbackToLocal() const;
+    void setFallbackToLocal (bool fallback);
+    engine::EngineStatus getEngineStatus() const;
+    std::string getStatusDetail() const;
+    std::string getLastError() const;
+    engine::HealthInfo getLastHealthInfo() const;
+
+    bool requestShape (const std::string& prompt);
+    bool requestRefine (const std::string& prompt);
+    void cancelActiveRequest();
+    void checkEngineHealth();
+
+    std::shared_ptr<const CaptureSnapshot> pinCurrentCapture();
+    void pinSnapshot (std::shared_ptr<const CaptureSnapshot> snap);
+    void unpinCapture();
+    void clearCapture();
+    bool ensureCaptureReadyForStandalone();
+
+    float getCompressorGainReductionDb (int slotIndex) const noexcept;
+    float getCompressorInputDb (int slotIndex) const noexcept;
+    float getSaturationInputPeak (int slotIndex) const noexcept;
+    float getSaturationHissGate (int slotIndex) const noexcept;
+    float getLimiterGainReductionDb() const noexcept;
+    double getHostBpm() const noexcept { return hostBpm.load (std::memory_order_relaxed); }
+
+    bool injectPreviewForTesting (const engine::ChainState& chain, const engine::PreviewMeta& meta, bool final);
+    void injectEngineStatusForTesting (engine::EngineStatus status, const std::string& detail, float latencyMs);
+    void injectProgressForTesting (const std::string& stage, int step, int total, float fraction);
+
+    std::uint64_t getUiRevision() const noexcept { return uiRevision.load (std::memory_order_acquire); }
+    void rebuildReverbsNow();
+    void snapAudioEngineForTesting();
+
+    void applyModelChainState (const engine::ChainState& state, bool crossfade);
 
 private:
+    class ReverbBuilderThread final : public juce::Thread
+    {
+    public:
+        explicit ReverbBuilderThread (SemantiFXAudioProcessor& ownerProcessor);
+        void run() override;
+
+    private:
+        SemantiFXAudioProcessor& owner;
+    };
+
+    void parameterChanged (const juce::String& parameterID, float newValue) override;
     void timerCallback() override;
-    void syncCompositionFromState();
-    void setCompositionInternal (const slots::Composition&, bool restartRunner);
-    protocol::ExpectedChain expectedChain() const;
-    Snapshot makeSnapshot() const;
-    void restoreSnapshot (const Snapshot& snapshot);
-    juce::Result applyAnalysisResult (const protocol::AnalysisResult&);
-    juce::Result applyAnalysisProgress (const protocol::AnalysisProgress&);
-    juce::Result applyAssemblyResult (const protocol::AssemblyResult&);
-    void initializeEffectTargets (int slotIndex);
-    void setParameterValue (juce::RangedAudioParameter*, double value, bool notifyHost);
-    void resetSmoothers();
-    void updateGlobalTargets() noexcept;
 
-    static constexpr int parameterTableSize = 18;
-    /** Shared background loader for every reverb slot's Convolution; outlives effects. */
-    juce::dsp::ConvolutionMessageQueue convolutionMessageQueue { 32 };
-    std::array<std::unique_ptr<dsp::Effect>, slots::kSlotCount> effects;
-    std::array<std::array<std::atomic<float>*, parameterTableSize>, slots::kSlotCount> rawSlotValues {};
-    std::array<std::atomic<float>*, slots::kSlotCount> rawBypasses {};
-    std::atomic<float>* rawOutputGain {};
-    std::atomic<float>* rawMix {};
-    std::atomic<float>* rawGlobalBypass {};
-    std::atomic<std::uint32_t> packedComposition {};
-    std::atomic<std::int8_t> soloSlot { -1 };
-    std::atomic<juce::int64> parameterRestartDeadline { 0 };
-    std::uint32_t previousPackedComposition {};
+    bool launchAnalysisRequest (const std::string& prompt, const std::string& mode);
+    void dispatchToEndpoint (const engine::ActiveRequest& req,
+                             const std::string& audioB64,
+                             int sampleRate,
+                             int channels,
+                             const std::string& targetUrl,
+                             bool allowFallbackRetry);
+    static std::string encodeSnapshotToWavBase64 (const CaptureSnapshot& snap);
 
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> outputGainSmooth;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wetMixSmooth;
-    juce::AudioBuffer<float> dryBuffer;
+    void stageEngineState (int engineIdx, const engine::ChainState& state, bool requestSnap);
+    void syncApvtsFromAudibleState (const engine::ChainState& state);
+    void syncModelFromExternalApvts();
+    void notifyUiChanged();
+
+    juce::AudioProcessorValueTreeState apvts;
+    juce::dsp::ConvolutionMessageQueue convolutionQueue { 64 };
+
+    std::array<std::unique_ptr<engine::ChainEngine>, 2> engines;
+    std::array<std::atomic<float>, 2> engineTargetMakeupDb {};
+    std::array<std::atomic<bool>, 2> engineNeedsSnap {};
+    std::atomic<int> desiredEngineIdx { 0 };
+    std::atomic<std::uint64_t> transitionSerial { 0ull };
+
+    int audioCurrentEngineIdx { 0 };
+    std::uint64_t audioObservedSerial { 0ull };
+    int fadeFromIdx { 0 };
+    int fadeToIdx { 0 };
+    int fadePos { 0 };
+    int fadeLengthSamples { 3840 };
+    bool crossfading { false };
+
     double currentSampleRate { 48000.0 };
     int currentMaxBlockSize { 512 };
+    double abSmoothCoeff { 0.002 };
+    double makeupSmoothCoeff { 0.002 };
+    double currentAbMix { 0.0 };
+    std::array<double, 2> smoothedMakeupLin {{ 1.0, 1.0 }};
+    bool audioInitialized { false };
+
+    dsp::ConstantLatencyPad dryLatencyPad;
+    dsp::TruePeakLimiter masterLimiter;
+
+    juce::AudioBuffer<float> dryScratch;
+    juce::AudioBuffer<float> wetScratchA;
+    juce::AudioBuffer<float> wetScratchB;
+
     CaptureBuffer captureBuffer;
-    std::unique_ptr<DevelopmentAnalysisRunner> developmentRunner;
+    engine::AudioTelemetry telemetry;
+    engine::AuditionPlayer auditionPlayer;
+    engine::EngineClient engineClient;
 
-    friend class DevelopmentAnalysisRunner;
+    mutable std::mutex modelMutex;
+    engine::EditorModel editorModel;
+    engine::HealthInfo lastHealth;
+    std::shared_ptr<std::atomic<bool>> aliveFlag { std::make_shared<std::atomic<bool>> (true) };
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginProcessor)
+    std::atomic<bool> suppressApvtsListener { false };
+    std::atomic<bool> externalApvtsDirty { false };
+    std::atomic<bool> abDryTarget { false };
+    std::atomic<std::uint64_t> uiRevision { 1ull };
+    std::array<std::array<std::atomic<float>, engine::ChainState::kMaxParamsPerSlot>, slots::kSlotCount>
+        apvtsShadowParams {};
+    std::array<std::atomic<bool>, slots::kSlotCount> apvtsShadowBypass {};
+    std::atomic<float> apvtsShadowAmount { 1.0f };
+    std::atomic<double> hostBpm { 0.0 };
+
+    std::unique_ptr<ReverbBuilderThread> reverbThread;
 };
-} // namespace semantifx
+}
+
+using SemantiFXAudioProcessor = semantifx::SemantiFXAudioProcessor;
