@@ -36,7 +36,9 @@ UiContext::UiContext (SemantiFXAudioProcessor& p, AnimationClock& c, PopoverOver
       clock (c),
       overlay (o)
 {
-    eqSelectedBand.fill (3);
+    eqSelectedBand.fill (1);
+    focusParam.fill (0);
+    delaySync.fill (false);
     refresh (true);
 }
 
@@ -241,12 +243,103 @@ int UiContext::instanceDisplayIndex (int slotIndex) const noexcept
     return count > 1 ? slot.ordinal : 0;
 }
 
+int UiContext::chainPosition (int slotIndex) const noexcept
+{
+    const auto& items = current.audible.composition.items;
+    for (std::size_t i = 0; i < items.size(); ++i)
+        if (slots::slotIndex (items[i]) == slotIndex)
+            return static_cast<int> (i);
+    return -1;
+}
+
+bool UiContext::reorderChain (int fromIndex, int toIndex)
+{
+    const int n = static_cast<int> (current.audible.composition.items.size());
+    if (editsLocked() || fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex)
+        return false;
+    const bool ok = processor.moveSlot (fromIndex, toIndex);
+    refresh (true);
+    return ok;
+}
+
+bool UiContext::canAddType (int typeIndex) const noexcept
+{
+    return ! editsLocked()
+        && typeCount (typeIndex) < static_cast<int> (protocol::kMaxInstancesPerType)
+        && static_cast<int> (current.audible.composition.items.size()) < slots::kMaxChainLength;
+}
+
+std::optional<int> UiContext::addEffect (int typeIndex, int insertIndex)
+{
+    if (! canAddType (typeIndex))
+        return std::nullopt;
+    const auto added = processor.addSlot (typeIndex);
+    if (! added.has_value())
+    {
+        refresh (true);
+        return std::nullopt;
+    }
+    const int last = static_cast<int> (processor.getAudibleChainState().composition.items.size()) - 1;
+    if (insertIndex >= 0 && insertIndex < last)
+        processor.moveSlot (last, insertIndex);
+    const int slot = slots::slotIndex (*added);
+    processor.setSelectedSlotIndex (slot);
+    refresh (true);
+    return slot;
+}
+
+void UiContext::removeEffect (int slotIndex)
+{
+    if (editsLocked())
+        return;
+    processor.removeSlot (slotIndex);
+    refresh (true);
+}
+
+void UiContext::toggleBypass (int slotIndex)
+{
+    processor.toggleSlotBypass (slotIndex);
+    refresh (true);
+}
+
+void UiContext::resetSlot (int slotIndex)
+{
+    if (editsLocked() || slotIndex < 0 || slotIndex >= slots::kSlotCount)
+        return;
+    const auto slot = slots::slotAt (slotIndex);
+    const auto& type = protocol::effectTypes[static_cast<std::size_t> (slot.typeIndex)];
+    beginParamGesture();
+    for (std::size_t p = 0; p < type.parameterCount; ++p)
+        setParam (slotIndex, static_cast<int> (p), protocol::parameters[type.firstParameter + p].defaultValue);
+    endParamGesture();
+}
+
+juce::String UiContext::slotShortName (int slotIndex) const
+{
+    const auto slot = slots::slotAt (slotIndex);
+    juce::String name = identityFor (slot.typeIndex).shortName;
+    const int inst = instanceDisplayIndex (slotIndex);
+    if (inst > 1)
+        name << " " << inst;
+    return name;
+}
+
+void UiContext::setThemeMode (ThemeMode mode)
+{
+    if (mode == currentThemeMode())
+        return;
+    setCurrentThemeMode (mode);
+    if (onThemeChanged)
+        onThemeChanged();
+    notifyListeners();
+}
+
 juce::String UiContext::slotDisplayName (int slotIndex) const
 {
     const auto slot = slots::slotAt (slotIndex);
     juce::String name = identityFor (slot.typeIndex).name;
     const int inst = instanceDisplayIndex (slotIndex);
-    if (inst > 0)
+    if (inst > 1)
         name << " " << inst;
     return name;
 }

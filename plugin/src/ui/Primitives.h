@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace semantifx::ui
@@ -47,6 +48,7 @@ class SemantiLookAndFeel final : public juce::LookAndFeel_V4
 public:
     SemantiLookAndFeel();
 
+    void applyTheme();
     void drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height) override;
     juce::Rectangle<int> getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos,
                                            juce::Rectangle<int> parentArea) override;
@@ -56,6 +58,7 @@ public:
     juce::Font getPopupMenuFont() override;
     void fillTextEditorBackground (juce::Graphics& g, int width, int height, juce::TextEditor& editor) override;
     void drawTextEditorOutline (juce::Graphics& g, int width, int height, juce::TextEditor& editor) override;
+    void drawCornerResizer (juce::Graphics& g, int w, int h, bool isMouseOver, bool isMouseDragging) override;
 };
 
 class PopoverOverlay final : public juce::Component
@@ -68,6 +71,8 @@ public:
         right,
         left,
         centred,
+        belowRight,
+        aboveLeft,
     };
 
     PopoverOverlay();
@@ -102,21 +107,24 @@ private:
     bool scrim { false };
 };
 
+juce::Rectangle<int> boundsInOverlay (PopoverOverlay& overlay, juce::Component& c);
+
 struct MenuItem
 {
     juce::String text;
-    juce::String shortcut;
+    juce::String detail;
     std::function<void()> action;
     bool enabled { true };
     bool ticked { false };
     bool separatorAfter { false };
-    juce::Colour accent { colours::textPrimary };
+    bool destructive { false };
+    int icon { -1 };
 };
 
 class MenuPopover final : public juce::Component
 {
 public:
-    explicit MenuPopover (std::vector<MenuItem> items, PopoverOverlay& overlay);
+    MenuPopover (std::vector<MenuItem> items, PopoverOverlay& overlay, int minWidth = 168);
 
     void paint (juce::Graphics& g) override;
     void mouseMove (const juce::MouseEvent& e) override;
@@ -127,21 +135,25 @@ public:
     static void open (PopoverOverlay& overlay, juce::Component& anchorComponent,
                       std::vector<MenuItem> items,
                       PopoverOverlay::Placement placement = PopoverOverlay::Placement::below);
+    static void openAt (PopoverOverlay& overlay, juce::Rectangle<int> anchorInOverlay,
+                        std::vector<MenuItem> items,
+                        PopoverOverlay::Placement placement = PopoverOverlay::Placement::below);
 
 private:
     int rowAt (juce::Point<int> p) const;
+    int rowHeight (int index) const;
     void trigger (int row);
 
     std::vector<MenuItem> items;
     PopoverOverlay& overlay;
     int hovered { -1 };
-    static constexpr int kRowHeight = 28;
+    bool hasDetail { false };
 };
 
 class ValueEntryPopover final : public juce::Component
 {
 public:
-    ValueEntryPopover (const protocol::ParameterSpec& spec, float current,
+    ValueEntryPopover (const protocol::ParameterSpec& spec, const juce::String& label, float current,
                        std::function<void (float)> onCommit, PopoverOverlay& overlay);
 
     void paint (juce::Graphics& g) override;
@@ -150,109 +162,150 @@ public:
 
 private:
     const protocol::ParameterSpec& spec;
+    juce::String label;
     std::function<void (float)> commit;
     PopoverOverlay& overlay;
     juce::TextEditor editor;
 };
 
-juce::Rectangle<int> boundsInOverlay (PopoverOverlay& overlay, juce::Component& c);
-
-class RaisedKey : public juce::Button
+class IconButton : public juce::Button
 {
 public:
     enum class Style
     {
-        neutral,
-        primary,
-        ghost,
-        flat,
+        plain,
+        tonal,
+        filled,
     };
 
-    explicit RaisedKey (const juce::String& name = {});
+    explicit IconButton (const juce::String& name, juce::Path glyph = {});
 
-    void setGlyph (juce::Path glyph, bool filled = false, float strokeDu = 1.6f);
-    void setStyle (Style newStyle);
-    void setAccent (juce::Colour colour);
-    void setCaption (const juce::String& captionText);
-    void setLabelFont (juce::Font font);
-    void setCornerRadius (float radius);
-    void setUnderline (bool shouldShow);
+    void setGlyph (juce::Path newGlyph, bool filled = false);
+    void setStyle (Style s) noexcept { style = s; repaint(); }
+    void setActive (bool a) noexcept { active = a; repaint(); }
+    bool isActive() const noexcept { return active; }
+    void setGlyphSize (float s) noexcept { glyphSize = s; repaint(); }
+    void setCornerRadius (float r) noexcept { radius = r; repaint(); }
+    void setDot (juce::Colour c) noexcept { dot = c; repaint(); }
+    void setActiveColour (juce::Colour c) noexcept { activeColour = c; hasActiveColour = true; repaint(); }
 
     void paintButton (juce::Graphics& g, bool highlighted, bool down) override;
 
 protected:
     juce::Path glyph;
     bool glyphFilled { false };
-    float glyphStroke { 1.6f };
-    Style style { Style::neutral };
-    juce::Colour accent { colours::lilac };
-    juce::String caption;
-    juce::Font labelFont { fonts::ui (12.0f, fonts::Weight::medium) };
-    float cornerRadius { 8.0f };
-    bool underline { false };
+    Style style { Style::plain };
+    bool active { false };
+    float glyphSize { 16.0f };
+    float radius { -1.0f };
+    juce::Colour dot { juce::Colours::transparentBlack };
+    juce::Colour activeColour;
+    bool hasActiveColour { false };
 };
 
-class SegmentedControl final : public juce::Component
+class TextPill : public juce::Button
 {
 public:
-    explicit SegmentedControl (juce::StringArray labels);
+    enum class Style
+    {
+        tonal,
+        tertiary,
+        primary,
+        outline,
+        quiet,
+    };
 
+    explicit TextPill (const juce::String& text, Style style = Style::tonal);
+
+    void setStyle (Style s) noexcept { style = s; repaint(); }
+    void setLeadingGlyph (juce::Path p, bool filled = false) { leading = std::move (p); leadingFilled = filled; hasLeading = true; repaint(); }
+    void setTrailingGlyph (juce::Path p) { trailing = std::move (p); hasTrailing = true; repaint(); }
+    void setFontSize (float s) noexcept { fontSize = s; repaint(); }
+    void setSelectedLook (bool on) noexcept { selectedLook = on; repaint(); }
+    float idealWidth() const;
+
+    void paintButton (juce::Graphics& g, bool highlighted, bool down) override;
+
+private:
+    Style style;
+    juce::Path leading;
+    juce::Path trailing;
+    bool leadingFilled { false };
+    bool hasLeading { false };
+    bool hasTrailing { false };
+    bool selectedLook { false };
+    float fontSize { 12.5f };
+};
+
+class PillSegments final : public juce::Component,
+                           public juce::TooltipClient
+{
+public:
+    explicit PillSegments (juce::StringArray labels);
+
+    void setLabels (juce::StringArray labels);
     void setSelected (int index, bool notify = false);
     int getSelected() const noexcept { return selected; }
-    void setSegmentColour (int index, juce::Colour fill, juce::Colour text);
     void setSegmentEnabled (int index, bool enabled);
-    void setFont (juce::Font f);
-    void setCompact (bool c) noexcept { compact = c; repaint(); }
+    void setFontSize (float s) noexcept { fontSize = s; repaint(); }
+    void setSegmentPadding (float p) noexcept { segmentPad = p; repaint(); }
+    void setSegmentTooltip (int index, const juce::String& tip);
+    float idealWidth() const;
 
     std::function<void (int)> onChange;
-    std::function<void (int)> onPress;
-    std::function<void (int)> onRelease;
 
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
-    void mouseUp (const juce::MouseEvent& e) override;
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
+    juce::String getTooltipFor (juce::Point<int> p) const;
+    juce::String getTooltip() override { return getTooltipFor (getMouseXYRelative()); }
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
 private:
     int segmentAt (juce::Point<float> p) const;
     juce::Rectangle<float> segmentBounds (int index) const;
+    std::vector<float> segmentWidths() const;
 
     juce::StringArray labels;
-    std::vector<juce::Colour> fills;
-    std::vector<juce::Colour> texts;
     std::vector<bool> enabled;
-    juce::Font font { fonts::ui (12.0f, fonts::Weight::medium) };
+    std::vector<juce::String> tooltips;
+    float fontSize { 12.5f };
+    float segmentPad { 11.0f };
     int selected { 0 };
     int hovered { -1 };
-    bool compact { false };
 };
 
-struct KnobBinding
-{
-    const protocol::ParameterSpec* spec { nullptr };
-    juce::String label;
-    juce::Colour colour { colours::lilac };
-};
-
-class TactileKnob final : public juce::Component,
-                          private juce::Timer
+class RingKnob final : public juce::Component,
+                       public juce::SettableTooltipClient
 {
 public:
-    TactileKnob();
+    enum class Size
+    {
+        full,
+        compact,
+    };
 
-    void setBinding (const KnobBinding& binding);
-    void setValues (float setValue, float effectiveValue, float suggestedValue, bool showEffective);
-    void setEditLocked (bool locked);
-    void setOverlay (PopoverOverlay* popoverOverlay) noexcept { overlay = popoverOverlay; }
-    const protocol::ParameterSpec* getSpec() const noexcept { return binding.spec; }
+    RingKnob();
+
+    void bind (const protocol::ParameterSpec* spec, const juce::String& label, Size size);
+    void setValue (float v);
+    void setGhost (std::optional<float> committed);
+    void setHot (bool h) noexcept { hot = h; repaint(); }
+    void setEditLocked (bool l) noexcept { locked = l; repaint(); }
+    void setOverlay (PopoverOverlay* o) noexcept { overlay = o; }
+    void setValueFormatter (std::function<juce::String (float)> f) { formatter = std::move (f); repaint(); }
+    void setDragSnapper (std::function<float (float)> f) { snapper = std::move (f); }
+    const protocol::ParameterSpec* getSpec() const noexcept { return spec; }
     float getValue() const noexcept { return value; }
+    float idealWidth() const;
+    juce::String valueText() const;
 
     std::function<void()> onGestureBegin;
     std::function<void (float)> onValueChange;
     std::function<void()> onGestureEnd;
+    std::function<void()> onTouched;
 
     void paint (juce::Graphics& g) override;
     void mouseEnter (const juce::MouseEvent& e) override;
@@ -267,40 +320,41 @@ public:
     void focusLost (FocusChangeType) override { repaint(); }
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
-    void applyDiscrete (float newValue);
     void openValueEntry();
+    void applyDiscrete (float newValue);
 
 private:
-    void timerCallback() override;
+    float ringSize() const noexcept { return size == Size::full ? 40.0f : 26.0f; }
+    juce::Rectangle<float> ringBounds() const noexcept;
+    juce::Rectangle<float> valueBounds() const noexcept;
     float originNorm() const noexcept;
-    juce::Point<float> centre() const noexcept;
     void applyNorm (float norm);
-    void openContextMenu();
 
-    KnobBinding binding;
+    const protocol::ParameterSpec* spec { nullptr };
+    juce::String label;
+    Size size { Size::full };
     PopoverOverlay* overlay { nullptr };
+    std::function<juce::String (float)> formatter;
+    std::function<float (float)> snapper;
     float value { 0.0f };
-    float effective { 0.0f };
-    float suggested { std::numeric_limits<float>::quiet_NaN() };
-    bool showEffectiveArc { false };
+    std::optional<float> ghost;
+    bool hot { false };
     bool locked { false };
     bool hovering { false };
     bool dragging { false };
-    bool wheelGesture { false };
+    bool dragMoved { false };
     float dragNorm { 0.0f };
     float lastDragY { 0.0f };
 };
 
-class AmountFader final : public juce::Component,
-                          private juce::Timer
+class HairSlider final : public juce::Component
 {
 public:
-    AmountFader();
+    HairSlider();
 
-    void setValue (float newValue);
+    void setValue (float v);
     float getValue() const noexcept { return value; }
-    void setOverlay (PopoverOverlay* popoverOverlay) noexcept { overlay = popoverOverlay; }
-    void setEditLocked (bool isLocked);
+    void setEditLocked (bool l) noexcept { locked = l; repaint(); }
 
     std::function<void()> onGestureBegin;
     std::function<void (float)> onValueChange;
@@ -312,34 +366,26 @@ public:
     void mouseUp (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseEnter (const juce::MouseEvent&) override { hovering = true; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { hovering = false; repaint(); }
     bool keyPressed (const juce::KeyPress& key) override;
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
 private:
-    void timerCallback() override;
-    juce::Rectangle<float> trackBounds() const;
-    float snap (float v) const noexcept;
+    juce::Rectangle<float> track() const;
+    float valueAt (float x) const;
     void apply (float v);
 
-    PopoverOverlay* overlay { nullptr };
     float value { 1.0f };
-    float dragValue { 1.0f };
-    float lastX { 0.0f };
     bool dragging { false };
-    bool wheelGesture { false };
     bool locked { false };
+    bool hovering { false };
 };
 
-class LedMeter final : public juce::Component
+class SwitchToggle final : public juce::Button
 {
 public:
-    void setLevels (float lit, float flicker, juce::Colour colour, bool active);
-    void paint (juce::Graphics& g) override;
-
-private:
-    float litFraction { 0.0f };
-    float flickerAmount { 0.0f };
-    juce::Colour ledColour { colours::lilac };
-    bool isActive { true };
+    explicit SwitchToggle (const juce::String& name);
+    void paintButton (juce::Graphics& g, bool highlighted, bool down) override;
 };
 }

@@ -74,6 +74,9 @@ if(NOT SEMANTIFX_DSP_ONLY)
       assets/loops/dry_guitar.wav
       assets/loops/dry_drums.wav
       assets/loops/dry_piano.wav
+      assets/fonts/Geist-Regular.ttf
+      assets/fonts/Geist-Medium.ttf
+      assets/fonts/Geist-SemiBold.ttf
   )
   set_target_properties(SemantifxAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

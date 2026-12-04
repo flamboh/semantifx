@@ -4,6 +4,29 @@
 
 namespace semantifx::ui
 {
+namespace
+{
+juce::Path ringArc (juce::Point<float> c, float r, float a0, float a1)
+{
+    juce::Path p;
+    p.addCentredArc (c.x, c.y, r, r, 0.0f, std::min (a0, a1), std::max (a0, a1), true);
+    return p;
+}
+
+juce::Point<float> polar (juce::Point<float> c, float r, float angle)
+{
+    return { c.x + r * std::sin (angle), c.y - r * std::cos (angle) };
+}
+
+constexpr float kRingStart = -0.75f * juce::MathConstants<float>::pi;
+constexpr float kRingEnd = 0.75f * juce::MathConstants<float>::pi;
+
+juce::Colour stateLayer (float alpha)
+{
+    return pal().onSurface.withAlpha (alpha);
+}
+}
+
 void AnimationClock::attachTo (juce::Component& host)
 {
     attachment = std::make_unique<juce::VBlankAttachment> (&host, [this] (double ts) { onVBlank (ts); });
@@ -52,52 +75,57 @@ void AnimationClock::advance (double dtSeconds)
 
 SemantiLookAndFeel::SemantiLookAndFeel()
 {
-    setColour (juce::TextEditor::backgroundColourId, colours::raised);
-    setColour (juce::TextEditor::textColourId, colours::textPrimary);
-    setColour (juce::TextEditor::highlightColourId, colours::lilac.withAlpha (0.35f));
-    setColour (juce::TextEditor::highlightedTextColourId, colours::textPrimary);
-    setColour (juce::TextEditor::outlineColourId, colours::lineStrong);
-    setColour (juce::TextEditor::focusedOutlineColourId, colours::lilac);
-    setColour (juce::CaretComponent::caretColourId, colours::lilac);
-    setColour (juce::Label::textColourId, colours::textSecondary);
-    setColour (juce::ComboBox::backgroundColourId, colours::raised);
-    setColour (juce::ComboBox::textColourId, colours::textPrimary);
-    setColour (juce::ComboBox::outlineColourId, colours::lineStrong);
-    setColour (juce::ComboBox::arrowColourId, colours::textSecondary);
-    setColour (juce::PopupMenu::backgroundColourId, colours::panel);
-    setColour (juce::PopupMenu::textColourId, colours::textPrimary);
-    setColour (juce::PopupMenu::highlightedBackgroundColourId, colours::raisedHover);
-    setColour (juce::PopupMenu::highlightedTextColourId, colours::textPrimary);
-    setColour (juce::TextButton::buttonColourId, colours::raised);
-    setColour (juce::TextButton::buttonOnColourId, colours::lilac);
-    setColour (juce::TextButton::textColourOffId, colours::textPrimary);
-    setColour (juce::TextButton::textColourOnId, colours::ink);
-    setColour (juce::ToggleButton::textColourId, colours::textSecondary);
-    setColour (juce::ToggleButton::tickColourId, colours::lilac);
-    setColour (juce::ToggleButton::tickDisabledColourId, colours::textDisabled);
-    setColour (juce::ListBox::backgroundColourId, colours::well);
-    setColour (juce::ListBox::textColourId, colours::textPrimary);
-    setColour (juce::ScrollBar::thumbColourId, colours::lineStrong);
-    setColour (juce::Slider::thumbColourId, colours::lilac);
-    setColour (juce::Slider::trackColourId, colours::lilac.withAlpha (0.6f));
-    setColour (juce::Slider::backgroundColourId, colours::lineStrong);
-    setColour (juce::TooltipWindow::backgroundColourId, colours::raised);
-    setColour (juce::TooltipWindow::textColourId, colours::textPrimary);
-    setColour (juce::TooltipWindow::outlineColourId, colours::lineStrong);
-    setColour (juce::ResizableWindow::backgroundColourId, colours::panel);
-    setColour (juce::AlertWindow::backgroundColourId, colours::panel);
-    setColour (juce::AlertWindow::textColourId, colours::textPrimary);
+    applyTheme();
+}
+
+void SemantiLookAndFeel::applyTheme()
+{
+    const auto& c = pal();
+    setColour (juce::TextEditor::backgroundColourId, c.surfaceContainer);
+    setColour (juce::TextEditor::textColourId, c.onSurface);
+    setColour (juce::TextEditor::highlightColourId, c.primary.withAlpha (0.3f));
+    setColour (juce::TextEditor::highlightedTextColourId, c.onSurface);
+    setColour (juce::TextEditor::outlineColourId, c.outlineVariant);
+    setColour (juce::TextEditor::focusedOutlineColourId, c.primary);
+    setColour (juce::TextEditor::shadowColourId, juce::Colours::transparentBlack);
+    setColour (juce::CaretComponent::caretColourId, c.primary);
+    setColour (juce::Label::textColourId, c.onSurfaceVariant);
+    setColour (juce::ComboBox::backgroundColourId, c.surfaceContainer);
+    setColour (juce::ComboBox::textColourId, c.onSurface);
+    setColour (juce::ComboBox::outlineColourId, c.outlineVariant);
+    setColour (juce::ComboBox::arrowColourId, c.onSurfaceVariant);
+    setColour (juce::PopupMenu::backgroundColourId, c.surfaceContainerHigh);
+    setColour (juce::PopupMenu::textColourId, c.onSurface);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, c.surfaceContainerHighest);
+    setColour (juce::PopupMenu::highlightedTextColourId, c.onSurface);
+    setColour (juce::TextButton::buttonColourId, c.surfaceContainerHighest);
+    setColour (juce::TextButton::buttonOnColourId, c.primary);
+    setColour (juce::TextButton::textColourOffId, c.onSurface);
+    setColour (juce::TextButton::textColourOnId, c.onPrimary);
+    setColour (juce::ToggleButton::textColourId, c.onSurfaceVariant);
+    setColour (juce::ToggleButton::tickColourId, c.primary);
+    setColour (juce::ToggleButton::tickDisabledColourId, c.outline);
+    setColour (juce::ListBox::backgroundColourId, c.surfaceContainer);
+    setColour (juce::ListBox::textColourId, c.onSurface);
+    setColour (juce::ScrollBar::thumbColourId, c.outlineVariant);
+    setColour (juce::Slider::thumbColourId, c.primary);
+    setColour (juce::Slider::trackColourId, c.primary);
+    setColour (juce::Slider::backgroundColourId, c.surfaceContainerHighest);
+    setColour (juce::TooltipWindow::backgroundColourId, c.onSurface);
+    setColour (juce::TooltipWindow::textColourId, c.surface);
+    setColour (juce::TooltipWindow::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::ResizableWindow::backgroundColourId, c.surfaceContainerHigh);
+    setColour (juce::AlertWindow::backgroundColourId, c.surfaceContainerHigh);
+    setColour (juce::AlertWindow::textColourId, c.onSurface);
 }
 
 void SemantiLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height)
 {
+    const auto& c = pal();
     auto r = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width), static_cast<float> (height));
-    g.setColour (colours::raised);
+    g.setColour (c.onSurface);
     g.fillRoundedRectangle (r, 6.0f);
-    g.setColour (colours::lineStrong);
-    g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
-    drawText (g, text, r.reduced (10.0f, 4.0f), fonts::ui (12.0f), colours::textPrimary,
-              juce::Justification::centredLeft);
+    drawText (g, text, r.reduced (10.0f, 2.0f), fonts::ui (12.0f), c.surface, juce::Justification::centredLeft);
 }
 
 juce::Rectangle<int> SemantiLookAndFeel::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos,
@@ -113,17 +141,17 @@ juce::Rectangle<int> SemantiLookAndFeel::getTooltipBounds (const juce::String& t
 
 juce::Font SemantiLookAndFeel::getLabelFont (juce::Label&)
 {
-    return fonts::ui (12.0f);
+    return fonts::ui (12.5f);
 }
 
 juce::Font SemantiLookAndFeel::getComboBoxFont (juce::ComboBox&)
 {
-    return fonts::ui (12.0f);
+    return fonts::ui (12.5f);
 }
 
 juce::Font SemantiLookAndFeel::getTextButtonFont (juce::TextButton&, int)
 {
-    return fonts::ui (12.0f, fonts::Weight::medium);
+    return fonts::ui (12.5f, fonts::Weight::medium);
 }
 
 juce::Font SemantiLookAndFeel::getPopupMenuFont()
@@ -133,9 +161,11 @@ juce::Font SemantiLookAndFeel::getPopupMenuFont()
 
 void SemantiLookAndFeel::fillTextEditorBackground (juce::Graphics& g, int width, int height, juce::TextEditor& editor)
 {
-    g.setColour (editor.findColour (juce::TextEditor::backgroundColourId));
-    g.fillRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width),
-                                                    static_cast<float> (height)), 6.0f);
+    const auto c = editor.findColour (juce::TextEditor::backgroundColourId);
+    if (c.isTransparent())
+        return;
+    g.setColour (c);
+    g.fillRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width), static_cast<float> (height)), 8.0f);
 }
 
 void SemantiLookAndFeel::drawTextEditorOutline (juce::Graphics& g, int width, int height, juce::TextEditor& editor)
@@ -143,14 +173,23 @@ void SemantiLookAndFeel::drawTextEditorOutline (juce::Graphics& g, int width, in
     if (! editor.isEnabled())
         return;
     const bool focused = editor.hasKeyboardFocus (true) && ! editor.isReadOnly();
-    const auto c = editor.findColour (focused ? juce::TextEditor::focusedOutlineColourId
-                                              : juce::TextEditor::outlineColourId);
+    const auto c = editor.findColour (focused ? juce::TextEditor::focusedOutlineColourId : juce::TextEditor::outlineColourId);
     if (c.isTransparent())
         return;
     g.setColour (c);
-    g.drawRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width),
-                                                    static_cast<float> (height)).reduced (0.5f),
-                            6.0f, focused ? 1.5f : 1.0f);
+    g.drawRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width), static_cast<float> (height)).reduced (0.5f),
+                            8.0f, focused ? 1.5f : 1.0f);
+}
+
+void SemantiLookAndFeel::drawCornerResizer (juce::Graphics& g, int w, int h, bool isMouseOver, bool isMouseDragging)
+{
+    const auto& c = pal();
+    g.setColour ((isMouseOver || isMouseDragging) ? c.onSurfaceVariant : c.outlineVariant);
+    const float fw = static_cast<float> (w);
+    const float fh = static_cast<float> (h);
+    const float stroke = 1.1f;
+    for (const float offset : { 4.5f, 8.5f })
+        g.drawLine (fw - offset, fh - 2.0f, fw - 2.0f, fh - offset, stroke);
 }
 
 class PopoverOverlay::Frame final : public juce::Component
@@ -172,13 +211,8 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        auto r = getLocalBounds().toFloat().reduced (1.0f);
-        g.setColour (colours::panel);
-        g.fillRoundedRectangle (r, 10.0f);
-        g.setColour (colours::lineStrong);
-        g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, hairline (g) * 1.5f);
-        g.setColour (juce::Colours::white.withAlpha (0.04f));
-        g.drawHorizontalLine (static_cast<int> (r.getY()) + 1, r.getX() + 10.0f, r.getRight() - 10.0f);
+        g.setColour (pal().surfaceContainerHigh);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 16.0f);
     }
 
     void mouseDown (const juce::MouseEvent&) override {}
@@ -275,10 +309,15 @@ void PopoverOverlay::paint (juce::Graphics& g)
 {
     if (frame == nullptr)
         return;
-    g.fillAll (juce::Colours::black.withAlpha (0.45f));
-    const auto fb = frame->getBounds().reduced (1);
-    juce::DropShadow (juce::Colours::black.withAlpha (0.6f), 28, { 0, 10 }).drawForRectangle (g, fb);
-    juce::DropShadow (juce::Colours::black.withAlpha (0.35f), 6, { 0, 2 }).drawForRectangle (g, fb);
+    const auto& c = pal();
+    if (scrim)
+        g.fillAll (c.scrim);
+    const bool light = currentThemeMode() == ThemeMode::Light;
+    const auto fb = frame->getBounds();
+    juce::Path shape;
+    shape.addRoundedRectangle (fb.toFloat(), 16.0f);
+    juce::DropShadow (c.shadow.withAlpha (light ? 0.16f : 0.42f), 24, { 0, 8 }).drawForPath (g, shape);
+    juce::DropShadow (c.shadow.withAlpha (light ? 0.10f : 0.3f), 4, { 0, 1 }).drawForPath (g, shape);
 }
 
 void PopoverOverlay::resized()
@@ -292,8 +331,8 @@ void PopoverOverlay::layoutFrame()
         return;
     const int w = frame->getWidth();
     const int h = frame->getHeight();
-    const auto area = getLocalBounds().reduced (8);
-    constexpr int gap = 6;
+    const auto area = getLocalBounds().reduced (12);
+    constexpr int gap = 8;
     juce::Rectangle<int> r;
 
     switch (placement)
@@ -303,8 +342,16 @@ void PopoverOverlay::layoutFrame()
             if (r.getBottom() > area.getBottom() && anchor.getY() - gap - h >= area.getY())
                 r.setY (anchor.getY() - gap - h);
             break;
+        case Placement::belowRight:
+            r = { anchor.getRight() - w, anchor.getBottom() + gap, w, h };
+            break;
         case Placement::above:
             r = { anchor.getCentreX() - w / 2, anchor.getY() - gap - h, w, h };
+            if (r.getY() < area.getY())
+                r.setY (anchor.getBottom() + gap);
+            break;
+        case Placement::aboveLeft:
+            r = { anchor.getX(), anchor.getY() - gap - h, w, h };
             if (r.getY() < area.getY())
                 r.setY (anchor.getBottom() + gap);
             break;
@@ -347,20 +394,29 @@ juce::Rectangle<int> boundsInOverlay (PopoverOverlay& overlay, juce::Component& 
     return overlay.getLocalArea (&c, c.getLocalBounds());
 }
 
-MenuPopover::MenuPopover (std::vector<MenuItem> menuItems, PopoverOverlay& owner)
+MenuPopover::MenuPopover (std::vector<MenuItem> menuItems, PopoverOverlay& owner, int minWidth)
     : items (std::move (menuItems)),
       overlay (owner)
 {
     setWantsKeyboardFocus (true);
-    float widest = 160.0f;
-    int height = 0;
+    float widest = static_cast<float> (minWidth);
     for (const auto& item : items)
+        hasDetail = hasDetail || item.detail.isNotEmpty();
+    int height = 0;
+    for (int i = 0; i < static_cast<int> (items.size()); ++i)
     {
-        widest = std::max (widest, fonts::textWidth (fonts::ui (13.0f), item.text)
-                                       + fonts::textWidth (fonts::mono (12.0f), item.shortcut) + 64.0f);
-        height += kRowHeight + (item.separatorAfter ? 9 : 0);
+        const auto& item = items[static_cast<std::size_t> (i)];
+        const float lead = item.icon >= 0 || item.ticked ? 30.0f : 0.0f;
+        widest = std::max (widest, lead + std::max (fonts::textWidth (fonts::ui (13.0f), item.text),
+                                                    fonts::textWidth (fonts::ui (11.5f), item.detail)) + 40.0f);
+        height += rowHeight (i) + (item.separatorAfter ? 9 : 0);
     }
     setSize (static_cast<int> (std::ceil (widest)), height);
+}
+
+int MenuPopover::rowHeight (int index) const
+{
+    return items[static_cast<std::size_t> (index)].detail.isNotEmpty() ? 46 : 34;
 }
 
 int MenuPopover::rowAt (juce::Point<int> p) const
@@ -368,48 +424,59 @@ int MenuPopover::rowAt (juce::Point<int> p) const
     int y = 0;
     for (int i = 0; i < static_cast<int> (items.size()); ++i)
     {
-        if (p.y >= y && p.y < y + kRowHeight)
+        const int h = rowHeight (i);
+        if (p.y >= y && p.y < y + h)
             return i;
-        y += kRowHeight + (items[static_cast<std::size_t> (i)].separatorAfter ? 9 : 0);
+        y += h + (items[static_cast<std::size_t> (i)].separatorAfter ? 9 : 0);
     }
     return -1;
 }
 
 void MenuPopover::paint (juce::Graphics& g)
 {
+    const auto& c = pal();
     int y = 0;
+    bool anyLead = false;
+    for (const auto& item : items)
+        anyLead = anyLead || item.icon >= 0 || item.ticked;
     for (int i = 0; i < static_cast<int> (items.size()); ++i)
     {
         const auto& item = items[static_cast<std::size_t> (i)];
-        auto row = juce::Rectangle<float> (0.0f, static_cast<float> (y), static_cast<float> (getWidth()),
-                                           static_cast<float> (kRowHeight));
+        const int h = rowHeight (i);
+        auto row = juce::Rectangle<float> (0.0f, static_cast<float> (y), static_cast<float> (getWidth()), static_cast<float> (h));
         if (i == hovered && item.enabled)
         {
-            g.setColour (colours::raisedHover);
-            g.fillRoundedRectangle (row, 6.0f);
+            g.setColour (stateLayer (0.08f));
+            g.fillRoundedRectangle (row, 10.0f);
         }
-        auto inner = row.reduced (10.0f, 0.0f);
-        auto tickBox = inner.removeFromLeft (18.0f);
-        if (item.ticked)
+        auto inner = row.reduced (12.0f, 0.0f);
+        const auto textColour = ! item.enabled ? c.outline.withAlpha (0.7f) : item.destructive ? c.danger : c.onSurface;
+        if (anyLead)
         {
-            juce::Path tick;
-            tick.startNewSubPath (5.0f, 12.5f);
-            tick.lineTo (10.0f, 17.0f);
-            tick.lineTo (19.0f, 7.0f);
-            drawGlyph (g, tick, tickBox.withSizeKeepingCentre (14.0f, 14.0f), colours::lilac, 1.8f);
+            auto lead = inner.removeFromLeft (20.0f);
+            inner.removeFromLeft (10.0f);
+            if (item.icon >= 0)
+                drawGlyph (g, glyphs::effect (item.icon), lead.withSizeKeepingCentre (17.0f, 17.0f),
+                           item.enabled ? c.onSurfaceVariant : c.outline.withAlpha (0.7f), 1.4f);
+            else if (item.ticked)
+                drawGlyph (g, glyphs::check(), lead.withSizeKeepingCentre (16.0f, 16.0f), c.primary, 1.7f);
         }
-        const auto textColour = item.enabled ? item.accent : colours::textDisabled;
-        drawText (g, item.text, inner, fonts::ui (13.0f), textColour);
-        if (item.shortcut.isNotEmpty())
-            drawText (g, item.shortcut, inner, fonts::mono (12.0f),
-                      item.enabled ? colours::textTertiary : colours::textDisabled,
-                      juce::Justification::centredRight);
-        y += kRowHeight;
+        if (item.detail.isNotEmpty())
+        {
+            auto top = inner.removeFromTop (inner.getHeight() * 0.54f);
+            drawText (g, item.text, top.withTrimmedBottom (1.0f), fonts::ui (13.0f, fonts::Weight::medium), textColour,
+                      juce::Justification::bottomLeft);
+            drawText (g, item.detail, inner.withTrimmedTop (2.0f), fonts::ui (11.5f),
+                      item.enabled ? c.onSurfaceVariant : c.outline.withAlpha (0.7f), juce::Justification::topLeft);
+        }
+        else
+        {
+            drawText (g, item.text, inner, fonts::ui (13.0f), textColour);
+        }
+        y += h;
         if (item.separatorAfter)
         {
-            g.setColour (colours::lineHair);
-            g.fillRect (juce::Rectangle<float> (6.0f, static_cast<float> (y) + 4.0f,
-                                                static_cast<float> (getWidth()) - 12.0f, hairline (g)));
+            drawHLine (g, static_cast<float> (y) + 4.5f, 8.0f, static_cast<float> (getWidth()) - 8.0f, c.outlineVariant);
             y += 9;
         }
     }
@@ -476,18 +543,29 @@ bool MenuPopover::keyPressed (const juce::KeyPress& key)
 void MenuPopover::open (PopoverOverlay& overlay, juce::Component& anchorComponent,
                         std::vector<MenuItem> items, PopoverOverlay::Placement placement)
 {
-    const auto anchor = boundsInOverlay (overlay, anchorComponent);
+    openAt (overlay, boundsInOverlay (overlay, anchorComponent), std::move (items), placement);
+}
+
+void MenuPopover::openAt (PopoverOverlay& overlay, juce::Rectangle<int> anchor,
+                          std::vector<MenuItem> items, PopoverOverlay::Placement placement)
+{
     overlay.show (std::make_unique<MenuPopover> (std::move (items), overlay), anchor, placement);
 }
 
-ValueEntryPopover::ValueEntryPopover (const protocol::ParameterSpec& s, float current,
+ValueEntryPopover::ValueEntryPopover (const protocol::ParameterSpec& s, const juce::String& labelText, float current,
                                       std::function<void (float)> onCommit, PopoverOverlay& owner)
     : spec (s),
+      label (labelText),
       commit (std::move (onCommit)),
       overlay (owner)
 {
-    editor.setFont (fonts::mono (13.0f, fonts::Weight::medium));
+    const auto& c = pal();
+    editor.setFont (fonts::ui (14.0f, fonts::Weight::medium));
     editor.setJustification (juce::Justification::centred);
+    editor.setColour (juce::TextEditor::backgroundColourId, c.surfaceContainerHighest);
+    editor.setColour (juce::TextEditor::textColourId, c.onSurface);
+    editor.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+    editor.setColour (juce::TextEditor::focusedOutlineColourId, c.primary);
     editor.setText (format::parameter (spec, current), false);
     editor.setSelectAllWhenFocused (true);
     editor.setIndents (6, 6);
@@ -502,18 +580,18 @@ ValueEntryPopover::ValueEntryPopover (const protocol::ParameterSpec& s, float cu
     };
     editor.onEscapeKey = [this] { overlay.dismiss(); };
     addAndMakeVisible (editor);
-    setSize (148, 52);
+    setSize (150, 58);
 }
 
 void ValueEntryPopover::paint (juce::Graphics& g)
 {
-    drawCaps (g, spec.displayName, getLocalBounds().toFloat().removeFromTop (16.0f), colours::textTertiary,
+    drawText (g, label, getLocalBounds().toFloat().removeFromTop (18.0f), fonts::ui (11.5f), pal().onSurfaceVariant,
               juce::Justification::centred);
 }
 
 void ValueEntryPopover::resized()
 {
-    editor.setBounds (getLocalBounds().withTrimmedTop (20));
+    editor.setBounds (getLocalBounds().withTrimmedTop (24));
 }
 
 void ValueEntryPopover::parentHierarchyChanged()
@@ -522,152 +600,171 @@ void ValueEntryPopover::parentHierarchyChanged()
         editor.grabKeyboardFocus();
 }
 
-RaisedKey::RaisedKey (const juce::String& name)
-    : juce::Button (name)
+IconButton::IconButton (const juce::String& name, juce::Path g)
+    : juce::Button (name),
+      glyph (std::move (g))
 {
     setWantsKeyboardFocus (true);
     setMouseClickGrabsKeyboardFocus (false);
+    setTooltip (name);
 }
 
-void RaisedKey::setGlyph (juce::Path g, bool filled, float strokeDu)
+void IconButton::setGlyph (juce::Path newGlyph, bool filled)
 {
-    glyph = std::move (g);
+    glyph = std::move (newGlyph);
     glyphFilled = filled;
-    glyphStroke = strokeDu;
     repaint();
 }
 
-void RaisedKey::setStyle (Style s)
+void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
-    style = s;
-    repaint();
-}
-
-void RaisedKey::setAccent (juce::Colour c)
-{
-    accent = c;
-    repaint();
-}
-
-void RaisedKey::setCaption (const juce::String& c)
-{
-    caption = c;
-    repaint();
-}
-
-void RaisedKey::setLabelFont (juce::Font f)
-{
-    labelFont = std::move (f);
-    repaint();
-}
-
-void RaisedKey::setCornerRadius (float r)
-{
-    cornerRadius = r;
-    repaint();
-}
-
-void RaisedKey::setUnderline (bool u)
-{
-    underline = u;
-    repaint();
-}
-
-void RaisedKey::paintButton (juce::Graphics& g, bool highlighted, bool down)
-{
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const auto& c = pal();
+    auto r = getLocalBounds().toFloat();
+    const float rad = radius >= 0.0f ? radius : std::min (r.getWidth(), r.getHeight()) * 0.5f;
     const bool enabled = isEnabled();
-    const bool on = getToggleState();
-    juce::Colour fill = colours::raised;
-    juce::Colour fg = colours::textSecondary;
-
-    switch (style)
+    juce::Colour fg = enabled ? c.onSurfaceVariant : c.outline.withAlpha (0.55f);
+    if (style == Style::filled)
     {
-        case Style::primary:
-            fill = ! enabled ? colours::raisedActive : (highlighted ? colours::lilacHover : colours::lilac);
-            fg = enabled ? colours::ink : colours::textDisabled;
-            break;
-        case Style::neutral:
-        case Style::flat:
-            fill = on ? colours::raisedActive : (highlighted && enabled ? colours::raisedHover : colours::raised);
-            fg = ! enabled ? colours::textDisabled : (on ? accent : (highlighted ? colours::textPrimary : colours::textSecondary));
-            break;
-        case Style::ghost:
-            fill = highlighted && enabled ? colours::raisedHover : juce::Colours::transparentBlack;
-            fg = ! enabled ? colours::textDisabled : (on ? accent : (highlighted ? colours::textPrimary : colours::textSecondary));
-            break;
-    }
-
-    if (style == Style::ghost)
-    {
-        g.setColour (fill);
-        g.fillRoundedRectangle (r, cornerRadius);
-    }
-    else if (style == Style::flat)
-    {
-        g.setColour (fill);
-        g.fillRoundedRectangle (down ? r.translated (0.0f, 0.5f) : r, cornerRadius);
+        g.setColour (enabled ? c.primary : c.onSurface.withAlpha (0.12f));
+        g.fillRoundedRectangle (r, rad);
+        fg = enabled ? c.onPrimary : c.onSurface.withAlpha (0.38f);
+        if (enabled && (highlighted || down))
+        {
+            g.setColour (c.onPrimary.withAlpha (down ? 0.14f : 0.08f));
+            g.fillRoundedRectangle (r, rad);
+        }
     }
     else
     {
-        drawRaised (g, r, cornerRadius, fill, down && enabled);
+        if (style == Style::tonal || active)
+        {
+            if (style == Style::tonal)
+            {
+                g.setColour (active ? c.secondaryContainer : c.surfaceContainer);
+                g.fillRoundedRectangle (r, rad);
+            }
+        }
+        if (enabled && (highlighted || down))
+        {
+            g.setColour (stateLayer (down ? 0.12f : 0.08f));
+            g.fillRoundedRectangle (r, rad);
+            fg = c.onSurface;
+        }
+        if (active)
+            fg = hasActiveColour ? activeColour : (style == Style::tonal ? c.onSecondaryContainer : c.primary);
     }
-
-    auto content = (down && enabled ? r.translated (0.0f, 0.5f) : r).reduced (6.0f, 2.0f);
-    const bool hasGlyph = ! glyph.isEmpty();
-    const auto text = hasGlyph && getButtonText() == getName() ? juce::String() : getButtonText();
-
-    if (caption.isNotEmpty())
+    const float gs = glyphSize;
+    drawGlyph (g, glyph, r.withSizeKeepingCentre (gs, gs), fg, glyphFilled ? 1.0f : 1.4f, glyphFilled);
+    if (! dot.isTransparent())
     {
-        auto top = content.removeFromTop (content.getHeight() * 0.55f);
-        drawText (g, text, top, labelFont, fg, juce::Justification::centredBottom);
-        drawText (g, caption, content, fonts::mono (11.0f), on ? fg : colours::textTertiary,
-                  juce::Justification::centredTop);
+        const auto box = r.withSizeKeepingCentre (gs, gs);
+        const auto dc = juce::Point<float> (box.getRight() - 0.5f, box.getY() + 1.5f);
+        g.setColour (c.surface);
+        g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (dc));
+        g.setColour (dot);
+        g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre (dc));
     }
-    else if (hasGlyph && text.isNotEmpty())
-    {
-        const float gs = std::min (18.0f, content.getHeight());
-        const float tw = fonts::textWidth (labelFont, text);
-        const float total = gs + 4.0f + tw;
-        auto row = content.withSizeKeepingCentre (std::min (total, content.getWidth()), content.getHeight());
-        drawGlyph (g, glyph, row.removeFromLeft (gs).withSizeKeepingCentre (gs, gs), fg, glyphStroke, glyphFilled);
-        row.removeFromLeft (4.0f);
-        drawText (g, text, row, labelFont, fg, juce::Justification::centredLeft);
-    }
-    else if (hasGlyph)
-    {
-        const float gs = std::min ({ 18.0f, r.getHeight() - 8.0f, r.getWidth() - 8.0f });
-        drawGlyph (g, glyph, r.withSizeKeepingCentre (gs, gs).translated (0.0f, down && enabled ? 0.5f : 0.0f),
-                   fg, glyphStroke, glyphFilled);
-    }
-    else
-    {
-        drawText (g, text, content, labelFont, fg, juce::Justification::centred);
-    }
-
-    if (underline && on)
-    {
-        g.setColour (accent);
-        g.fillRoundedRectangle (juce::Rectangle<float> (r.getCentreX() - 9.0f, r.getBottom() - 4.0f, 18.0f, 2.0f), 1.0f);
-    }
-
     if (hasKeyboardFocus (false))
-        drawFocusRing (g, r, cornerRadius);
+        drawFocusRing (g, r, rad);
 }
 
-SegmentedControl::SegmentedControl (juce::StringArray l)
-    : labels (std::move (l))
+TextPill::TextPill (const juce::String& text, Style s)
+    : juce::Button (text),
+      style (s)
 {
-    fills.assign (static_cast<std::size_t> (labels.size()), colours::raisedActive);
-    texts.assign (static_cast<std::size_t> (labels.size()), colours::textPrimary);
-    enabled.assign (static_cast<std::size_t> (labels.size()), true);
+    setButtonText (text);
     setWantsKeyboardFocus (true);
     setMouseClickGrabsKeyboardFocus (false);
 }
 
-void SegmentedControl::setSelected (int index, bool notify)
+float TextPill::idealWidth() const
 {
-    const int clamped = juce::jlimit (0, labels.size() - 1, index);
+    const float tw = fonts::textWidth (fonts::ui (fontSize, fonts::Weight::semibold), getButtonText());
+    return tw + (hasLeading ? 22.0f : 0.0f) + (hasTrailing ? 18.0f : 0.0f) + 28.0f;
+}
+
+void TextPill::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    const auto& c = pal();
+    auto r = getLocalBounds().toFloat();
+    const float rad = r.getHeight() * 0.5f;
+    const bool enabled = isEnabled();
+    juce::Colour bg = juce::Colours::transparentBlack;
+    juce::Colour fg = c.onSurface;
+    auto effective = style;
+    if (style == Style::tonal && ! selectedLook)
+        effective = Style::quiet;
+    switch (effective)
+    {
+        case Style::tonal: bg = c.secondaryContainer; fg = c.onSecondaryContainer; break;
+        case Style::tertiary: bg = c.tertiaryContainer; fg = c.onTertiaryContainer; break;
+        case Style::primary: bg = c.primary; fg = c.onPrimary; break;
+        case Style::outline: fg = c.onSurface; break;
+        case Style::quiet: fg = c.onSurfaceVariant; break;
+    }
+    if (! enabled)
+    {
+        bg = bg.isTransparent() ? bg : c.onSurface.withAlpha (0.12f);
+        fg = c.onSurface.withAlpha (0.38f);
+    }
+    if (! bg.isTransparent())
+    {
+        g.setColour (bg);
+        g.fillRoundedRectangle (r, rad);
+    }
+    if (effective == Style::outline)
+    {
+        g.setColour (c.outlineVariant);
+        g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.0f);
+    }
+    if (enabled && (highlighted || down))
+    {
+        g.setColour (fg.withAlpha (down ? 0.12f : 0.08f));
+        g.fillRoundedRectangle (r, rad);
+        if (effective == Style::quiet)
+            fg = c.onSurface;
+    }
+    const auto font = fonts::ui (fontSize, effective == Style::quiet || effective == Style::outline ? fonts::Weight::medium
+                                                                                                     : fonts::Weight::semibold);
+    const float tw = fonts::textWidth (font, getButtonText());
+    const float total = tw + (hasLeading ? 22.0f : 0.0f) + (hasTrailing ? 18.0f : 0.0f);
+    auto content = r.withSizeKeepingCentre (std::min (total, r.getWidth() - 8.0f), r.getHeight());
+    if (hasLeading)
+    {
+        drawGlyph (g, leading, content.removeFromLeft (16.0f).withSizeKeepingCentre (16.0f, 16.0f), fg,
+                   leadingFilled ? 1.0f : 1.7f, leadingFilled);
+        content.removeFromLeft (6.0f);
+    }
+    if (hasTrailing)
+    {
+        auto t = content.removeFromRight (14.0f);
+        content.removeFromRight (4.0f);
+        drawGlyph (g, trailing, t.withSizeKeepingCentre (14.0f, 14.0f), c.onSurfaceVariant, 1.4f);
+    }
+    drawText (g, getButtonText(), content, font, fg, juce::Justification::centredLeft);
+    if (hasKeyboardFocus (false))
+        drawFocusRing (g, r, rad);
+}
+
+PillSegments::PillSegments (juce::StringArray l)
+{
+    setLabels (std::move (l));
+    setWantsKeyboardFocus (true);
+    setMouseClickGrabsKeyboardFocus (false);
+}
+
+void PillSegments::setLabels (juce::StringArray l)
+{
+    labels = std::move (l);
+    enabled.assign (static_cast<std::size_t> (labels.size()), true);
+    tooltips.assign (static_cast<std::size_t> (labels.size()), {});
+    selected = std::clamp (selected, 0, std::max (0, labels.size() - 1));
+    repaint();
+}
+
+void PillSegments::setSelected (int index, bool notify)
+{
+    const int clamped = std::clamp (index, -1, labels.size() - 1);
     if (clamped == selected)
         return;
     selected = clamped;
@@ -676,37 +773,59 @@ void SegmentedControl::setSelected (int index, bool notify)
         onChange (selected);
 }
 
-void SegmentedControl::setSegmentColour (int index, juce::Colour fill, juce::Colour text)
+void PillSegments::setSegmentEnabled (int index, bool e)
 {
-    if (index < 0 || index >= labels.size())
-        return;
-    fills[static_cast<std::size_t> (index)] = fill;
-    texts[static_cast<std::size_t> (index)] = text;
-    repaint();
+    if (index >= 0 && index < labels.size())
+    {
+        enabled[static_cast<std::size_t> (index)] = e;
+        repaint();
+    }
 }
 
-void SegmentedControl::setSegmentEnabled (int index, bool e)
+void PillSegments::setSegmentTooltip (int index, const juce::String& tip)
 {
-    if (index < 0 || index >= labels.size())
-        return;
-    enabled[static_cast<std::size_t> (index)] = e;
-    repaint();
+    if (index >= 0 && index < labels.size())
+        tooltips[static_cast<std::size_t> (index)] = tip;
 }
 
-void SegmentedControl::setFont (juce::Font f)
+juce::String PillSegments::getTooltipFor (juce::Point<int> p) const
 {
-    font = std::move (f);
-    repaint();
+    const int s = segmentAt (p.toFloat());
+    return s >= 0 ? tooltips[static_cast<std::size_t> (s)] : juce::String();
 }
 
-juce::Rectangle<float> SegmentedControl::segmentBounds (int index) const
+std::vector<float> PillSegments::segmentWidths() const
 {
-    auto r = getLocalBounds().toFloat().reduced (2.0f);
-    const float w = r.getWidth() / static_cast<float> (std::max (1, labels.size()));
-    return { r.getX() + w * static_cast<float> (index), r.getY(), w, r.getHeight() };
+    std::vector<float> w;
+    const auto font = fonts::ui (fontSize, fonts::Weight::semibold);
+    for (const auto& l : labels)
+        w.push_back (fonts::textWidth (font, l) + 2.0f * segmentPad);
+    return w;
 }
 
-int SegmentedControl::segmentAt (juce::Point<float> p) const
+float PillSegments::idealWidth() const
+{
+    float total = 6.0f;
+    for (const float w : segmentWidths())
+        total += w;
+    return std::ceil (total);
+}
+
+juce::Rectangle<float> PillSegments::segmentBounds (int index) const
+{
+    const auto widths = segmentWidths();
+    auto inner = getLocalBounds().toFloat().reduced (3.0f);
+    float natural = 0.0f;
+    for (const float w : widths)
+        natural += w;
+    const float extra = labels.isEmpty() ? 0.0f : std::max (0.0f, inner.getWidth() - natural) / static_cast<float> (labels.size());
+    float x = inner.getX();
+    for (int i = 0; i < index; ++i)
+        x += widths[static_cast<std::size_t> (i)] + extra;
+    return { x, inner.getY(), widths[static_cast<std::size_t> (index)] + extra, inner.getHeight() };
+}
+
+int PillSegments::segmentAt (juce::Point<float> p) const
 {
     for (int i = 0; i < labels.size(); ++i)
         if (segmentBounds (i).contains (p))
@@ -714,62 +833,53 @@ int SegmentedControl::segmentAt (juce::Point<float> p) const
     return -1;
 }
 
-void SegmentedControl::paint (juce::Graphics& g)
+void PillSegments::paint (juce::Graphics& g)
 {
+    const auto& c = pal();
     auto r = getLocalBounds().toFloat();
-    const float radius = compact ? 6.0f : r.getHeight() * 0.5f;
-    g.setColour (colours::well);
-    g.fillRoundedRectangle (r, radius);
-    g.setColour (colours::lineHair);
-    g.drawRoundedRectangle (r.reduced (0.5f), radius, hairline (g));
-
+    g.setColour (c.surfaceContainer);
+    g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
     for (int i = 0; i < labels.size(); ++i)
     {
-        const auto idx = static_cast<std::size_t> (i);
-        auto s = segmentBounds (i);
-        const bool isSel = i == selected;
-        if (isSel)
+        const auto seg = segmentBounds (i);
+        const bool on = i == selected;
+        const bool en = enabled[static_cast<std::size_t> (i)] && isEnabled();
+        if (on)
         {
-            drawRaised (g, s, std::max (2.0f, radius - 2.0f), fills[idx]);
+            g.setColour (c.secondaryContainer);
+            g.fillRoundedRectangle (seg, seg.getHeight() * 0.5f);
         }
-        else if (i == hovered && enabled[idx])
+        else if (i == hovered && en)
         {
-            g.setColour (colours::raisedHover.withAlpha (0.6f));
-            g.fillRoundedRectangle (s, std::max (2.0f, radius - 2.0f));
+            g.setColour (stateLayer (0.06f));
+            g.fillRoundedRectangle (seg, seg.getHeight() * 0.5f);
         }
-        const auto c = ! enabled[idx] ? colours::textDisabled
-                     : isSel ? texts[idx]
-                             : (i == hovered ? colours::textPrimary : colours::textSecondary);
-        drawText (g, labels[i], s, font, c, juce::Justification::centred);
+        const auto fg = ! en ? c.outline.withAlpha (0.6f)
+                       : on   ? c.onSecondaryContainer
+                       : i == hovered ? c.onSurface
+                                      : c.onSurfaceVariant;
+        drawText (g, labels[i], seg, fonts::ui (fontSize, on ? fonts::Weight::semibold : fonts::Weight::medium), fg,
+                  juce::Justification::centred);
     }
-
     if (hasKeyboardFocus (false))
-        drawFocusRing (g, r, radius);
+        drawFocusRing (g, r, r.getHeight() * 0.5f);
 }
 
-void SegmentedControl::mouseDown (const juce::MouseEvent& e)
+void PillSegments::mouseDown (const juce::MouseEvent& e)
 {
     const int s = segmentAt (e.position);
-    if (s < 0 || ! enabled[static_cast<std::size_t> (s)])
+    if (s < 0 || ! enabled[static_cast<std::size_t> (s)] || ! isEnabled())
         return;
-    if (onPress)
-        onPress (s);
-    if (s != selected)
+    if (s == selected)
     {
-        selected = s;
-        repaint();
         if (onChange)
-            onChange (selected);
+            onChange (s);
+        return;
     }
+    setSelected (s, true);
 }
 
-void SegmentedControl::mouseUp (const juce::MouseEvent& e)
-{
-    if (onRelease)
-        onRelease (segmentAt (e.position));
-}
-
-void SegmentedControl::mouseMove (const juce::MouseEvent& e)
+void PillSegments::mouseMove (const juce::MouseEvent& e)
 {
     const int s = segmentAt (e.position);
     if (s != hovered)
@@ -779,565 +889,423 @@ void SegmentedControl::mouseMove (const juce::MouseEvent& e)
     }
 }
 
-void SegmentedControl::mouseExit (const juce::MouseEvent&)
+void PillSegments::mouseExit (const juce::MouseEvent&)
 {
     hovered = -1;
     repaint();
 }
 
-bool SegmentedControl::keyPressed (const juce::KeyPress& key)
+bool PillSegments::keyPressed (const juce::KeyPress& key)
 {
     if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
     {
         const int dir = key == juce::KeyPress::rightKey ? 1 : -1;
-        int next = selected;
-        for (int i = 0; i < labels.size(); ++i)
-        {
-            next = juce::jlimit (0, labels.size() - 1, next + dir);
+        for (int next = selected + dir; next >= 0 && next < labels.size(); next += dir)
             if (enabled[static_cast<std::size_t> (next)])
-                break;
-        }
-        setSelected (next, true);
+            {
+                setSelected (next, true);
+                return true;
+            }
         return true;
     }
     return false;
 }
 
-std::unique_ptr<juce::AccessibilityHandler> SegmentedControl::createAccessibilityHandler()
+std::unique_ptr<juce::AccessibilityHandler> PillSegments::createAccessibilityHandler()
 {
     return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::group);
 }
 
-namespace
-{
-class KnobValueInterface final : public juce::AccessibilityRangedNumericValueInterface
-{
-public:
-    explicit KnobValueInterface (TactileKnob& k) : knob (k) {}
-
-    bool isReadOnly() const override { return knob.getSpec() == nullptr; }
-    double getCurrentValue() const override { return knob.getValue(); }
-    void setValue (double newValue) override { knob.applyDiscrete (static_cast<float> (newValue)); }
-
-    AccessibleValueRange getRange() const override
-    {
-        const auto* s = knob.getSpec();
-        if (s == nullptr)
-            return { { 0.0, 1.0 }, 0.01 };
-        const double step = s->step > 0.0f ? s->step : (s->maximum - s->minimum) / 100.0;
-        return { { s->minimum, s->maximum }, step };
-    }
-
-private:
-    TactileKnob& knob;
-};
-
-class FaderValueInterface final : public juce::AccessibilityRangedNumericValueInterface
-{
-public:
-    FaderValueInterface (std::function<double()> g, std::function<void (double)> s)
-        : getter (std::move (g)), setter (std::move (s)) {}
-
-    bool isReadOnly() const override { return false; }
-    double getCurrentValue() const override { return getter(); }
-    void setValue (double v) override { setter (v); }
-    AccessibleValueRange getRange() const override { return { { 0.0, 1.0 }, 0.01 }; }
-
-private:
-    std::function<double()> getter;
-    std::function<void (double)> setter;
-};
-
-const protocol::ParameterSpec kAmountSpec {
-    "amount", "ratio", "Amount", 0.0f, 1.0f, 1.0f, 0.0f, 0.001f, false, protocol::MorphCurve::Linear, false
-};
-
-constexpr float kArcStart = -0.75f * juce::MathConstants<float>::pi;
-constexpr float kArcEnd = 0.75f * juce::MathConstants<float>::pi;
-}
-
-TactileKnob::TactileKnob()
+RingKnob::RingKnob()
 {
     setWantsKeyboardFocus (true);
-    setMouseClickGrabsKeyboardFocus (true);
+    setMouseClickGrabsKeyboardFocus (false);
     setRepaintsOnMouseActivity (false);
 }
 
-void TactileKnob::setBinding (const KnobBinding& b)
+void RingKnob::bind (const protocol::ParameterSpec* s, const juce::String& l, Size sz)
 {
-    binding = b;
-    setTitle (b.label);
+    spec = s;
+    label = l;
+    size = sz;
+    setTitle (l);
     repaint();
 }
 
-void TactileKnob::setValues (float setValue, float effectiveValue, float suggestedValue, bool showEffective)
+void RingKnob::setValue (float v)
 {
-    if (dragging)
-    {
-        effective = effectiveValue;
-        suggested = suggestedValue;
-        showEffectiveArc = showEffective;
-        repaint();
+    if (dragging || std::abs (v - value) < 1.0e-7f)
         return;
-    }
-    const bool changed = ! juce::approximatelyEqual (value, setValue)
-                      || ! juce::approximatelyEqual (effective, effectiveValue)
-                      || showEffective != showEffectiveArc
-                      || (std::isnan (suggested) != std::isnan (suggestedValue))
-                      || (! std::isnan (suggested) && ! juce::approximatelyEqual (suggested, suggestedValue));
-    value = setValue;
-    effective = effectiveValue;
-    suggested = suggestedValue;
-    showEffectiveArc = showEffective;
-    if (changed)
-        repaint();
+    value = v;
+    repaint();
 }
 
-void TactileKnob::setEditLocked (bool l)
+void RingKnob::setGhost (std::optional<float> committed)
 {
-    if (locked != l)
+    if (committed.has_value() && spec != nullptr && std::abs (*committed - value) < 1.0e-5f * std::max (1.0f, std::abs (value)))
+        committed.reset();
+    if (committed != ghost)
     {
-        locked = l;
-        setMouseCursor (l ? juce::MouseCursor::NormalCursor : juce::MouseCursor::UpDownResizeCursor);
+        ghost = committed;
         repaint();
     }
 }
 
-juce::Point<float> TactileKnob::centre() const noexcept
+juce::String RingKnob::valueText() const
 {
-    return { static_cast<float> (getWidth()) * 0.5f, 34.0f };
+    if (spec == nullptr)
+        return {};
+    return formatter ? formatter (value) : format::parameter (*spec, value);
 }
 
-float TactileKnob::originNorm() const noexcept
+float RingKnob::idealWidth() const
 {
-    if (binding.spec == nullptr)
-        return 0.0f;
-    if (binding.spec->morph == protocol::MorphCurve::None)
-        return 0.0f;
-    return paramToNorm (*binding.spec, binding.spec->neutralValue);
+    if (size == Size::compact)
+        return 26.0f + 9.0f + std::max (fonts::textWidth (fonts::ui (11.5f), label), 36.0f) + 4.0f;
+    const float tw = std::max (fonts::textWidth (fonts::ui (11.0f), label),
+                               fonts::textWidth (fonts::ui (14.0f, fonts::Weight::medium), valueText()));
+    return 40.0f + 11.0f + std::max (tw, 56.0f) + 4.0f;
 }
 
-void TactileKnob::paint (juce::Graphics& g)
+juce::Rectangle<float> RingKnob::ringBounds() const noexcept
 {
-    if (binding.spec == nullptr)
+    const float s = ringSize();
+    return { 0.0f, (static_cast<float> (getHeight()) - s) * 0.5f, s, s };
+}
+
+juce::Rectangle<float> RingKnob::valueBounds() const noexcept
+{
+    const auto rb = ringBounds();
+    return { rb.getRight() + 6.0f, rb.getY(), static_cast<float> (getWidth()) - rb.getRight() - 6.0f, rb.getHeight() };
+}
+
+float RingKnob::originNorm() const noexcept
+{
+    if (spec == nullptr)
+        return 0.0f;
+    if (spec->minimum < 0.0f && spec->maximum > 0.0f)
+        return paramToNorm (*spec, 0.0f);
+    return 0.0f;
+}
+
+void RingKnob::paint (juce::Graphics& g)
+{
+    if (spec == nullptr)
         return;
-    const auto& spec = *binding.spec;
-    const auto c = centre();
-    const float bodyR = 22.0f;
-    const float trackR = 28.5f;
-    const float alpha = locked ? 0.55f : 1.0f;
-    const auto idColour = binding.colour.withMultipliedAlpha (alpha);
+    const auto& c = pal();
+    const auto rb = ringBounds();
+    const float s = ringSize();
+    const auto centre = juce::Point<float> (rb.getCentreX(), rb.getCentreY() + 1.0f);
+    const float r = s * 0.5f - 3.0f;
+    const float stroke = size == Size::full ? 2.2f : 2.0f;
+    const float alpha = locked ? 0.45f : 1.0f;
+    const auto active = (hot || dragging ? c.primary : c.onSurface).withMultipliedAlpha (alpha);
 
-    juce::Path track;
-    track.addCentredArc (c.x, c.y, trackR, trackR, 0.0f, kArcStart, kArcEnd, true);
-    g.setColour (hovering && ! locked ? colours::lineStrong.brighter (0.25f) : colours::lineStrong);
-    g.strokePath (track, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (c.surfaceContainerHighest);
+    g.strokePath (ringArc (centre, r, kRingStart, kRingEnd),
+                  juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    const float vNorm = paramToNorm (spec, value);
-    const float oNorm = originNorm();
-    auto angleFor = [] (float n) { return kArcStart + n * (kArcEnd - kArcStart); };
-
-    if (std::abs (vNorm - oNorm) > 0.0005f)
+    const float n = paramToNorm (*spec, value);
+    const float a = kRingStart + (kRingEnd - kRingStart) * n;
+    const float from = kRingStart + (kRingEnd - kRingStart) * originNorm();
+    if (std::abs (a - from) > 0.01f)
     {
-        juce::Path arc;
-        arc.addCentredArc (c.x, c.y, trackR, trackR, 0.0f, angleFor (std::min (vNorm, oNorm)),
-                           angleFor (std::max (vNorm, oNorm)), true);
-        g.setColour (idColour);
-        g.strokePath (arc, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (active);
+        g.strokePath (ringArc (centre, r, from, a),
+                      juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    if (ghost.has_value())
+    {
+        const float ga = kRingStart + (kRingEnd - kRingStart) * paramToNorm (*spec, *ghost);
+        g.setColour (c.outline);
+        g.fillEllipse (juce::Rectangle<float> (4.0f, 4.0f).withCentre (polar (centre, r, ga)));
+    }
+
+    juce::Path ptr;
+    ptr.startNewSubPath (polar (centre, r * 0.3f, a));
+    ptr.lineTo (polar (centre, r * 0.68f, a));
+    g.setColour (active);
+    g.strokePath (ptr, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    const auto vb = valueBounds();
+    if (size == Size::full)
+    {
+        const auto labelColour = c.onSurfaceVariant.withMultipliedAlpha (alpha);
+        drawText (g, label, vb.withHeight (16.0f).translated (0.0f, 1.0f), fonts::ui (11.0f), labelColour);
+        drawText (g, valueText(), juce::Rectangle<float> (vb.getX(), vb.getY() + 18.0f, vb.getWidth() + 8.0f, 22.0f),
+                  fonts::ui (14.0f, fonts::Weight::medium), c.onSurface.withMultipliedAlpha (alpha));
     }
     else
     {
-        const float a = angleFor (oNorm);
-        g.setColour (idColour);
-        g.fillEllipse (juce::Rectangle<float> (3.0f, 3.0f).withCentre (
-            { c.x + trackR * std::sin (a), c.y - trackR * std::cos (a) }));
+        const bool showValue = hovering || dragging;
+        drawText (g, showValue ? valueText() : label, vb.withTrimmedLeft (3.0f), fonts::ui (11.5f, showValue ? fonts::Weight::medium : fonts::Weight::regular),
+                  (showValue ? c.onSurface : c.onSurfaceVariant).withMultipliedAlpha (alpha));
     }
-
-    if (showEffectiveArc && spec.morph != protocol::MorphCurve::None)
-    {
-        const float eNorm = paramToNorm (spec, effective);
-        const float innerR = trackR - 4.0f;
-        if (std::abs (eNorm - oNorm) > 0.0005f)
-        {
-            juce::Path eff;
-            eff.addCentredArc (c.x, c.y, innerR, innerR, 0.0f, angleFor (std::min (eNorm, oNorm)),
-                               angleFor (std::max (eNorm, oNorm)), true);
-            g.setColour (colours::rose.withMultipliedAlpha (0.9f * alpha));
-            g.strokePath (eff, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        }
-    }
-
-    if (! std::isnan (suggested))
-    {
-        const float a = angleFor (paramToNorm (spec, suggested));
-        const juce::Point<float> dir { std::sin (a), -std::cos (a) };
-        g.setColour (colours::rose);
-        g.drawLine ({ c + dir * (trackR - 3.0f), c + dir * (trackR + 3.5f) }, 2.0f);
-    }
-
-    const auto body = juce::Rectangle<float> (bodyR * 2.0f, bodyR * 2.0f).withCentre (c);
-    g.setColour (colours::shadow.withAlpha (0.5f));
-    g.fillEllipse (body.translated (0.0f, 1.5f));
-    juce::ColourGradient grad (colours::raisedHover, c.x, body.getY(), colours::raised, c.x, body.getBottom(), false);
-    g.setGradientFill (grad);
-    g.fillEllipse (body);
-    g.setColour (juce::Colours::white.withAlpha (0.06f));
-    g.drawEllipse (body.reduced (0.5f), hairline (g));
-
-    const float a = angleFor (vNorm);
-    const juce::Point<float> dir { std::sin (a), -std::cos (a) };
-    g.setColour (colours::textPrimary.withMultipliedAlpha (alpha));
-    g.drawLine ({ c + dir * 7.0f, c + dir * (bodyR - 4.0f) }, 2.0f);
-
-    if (! spec.clapOptimizable)
-    {
-        const float la = 0.75f * juce::MathConstants<float>::pi;
-        const juce::Point<float> lp { c.x + (trackR + 2.0f) * std::sin (la), c.y - (trackR + 2.0f) * std::cos (la) };
-        drawGlyph (g, glyphs::padlock(), juce::Rectangle<float> (11.0f, 11.0f).withCentre (lp.translated (6.0f, 2.0f)),
-                   colours::textSecondary.withMultipliedAlpha (0.9f * alpha), 1.5f);
-    }
-
-    auto labelRow = juce::Rectangle<float> (0.0f, 65.0f, static_cast<float> (getWidth()), 13.0f);
-    drawCaps (g, binding.label, labelRow, colours::textSecondary.withMultipliedAlpha (alpha),
-              juce::Justification::centred);
-
-    auto valueRow = juce::Rectangle<float> (0.0f, 79.0f, static_cast<float> (getWidth()), 15.0f);
-    const auto parts = format::parameterSplit (spec, value);
-    const auto numFont = fonts::mono (12.0f, fonts::Weight::medium);
-    const auto unitFont = fonts::ui (11.0f);
-    const float nw = fonts::textWidth (numFont, parts.first);
-    const float uw = parts.second.isNotEmpty() ? fonts::textWidth (unitFont, parts.second) + 3.0f : 0.0f;
-    const float x0 = valueRow.getCentreX() - 0.5f * (nw + uw);
-    drawText (g, parts.first, { x0, valueRow.getY(), nw + 1.0f, valueRow.getHeight() }, numFont,
-              (dragging ? colours::textPrimary : colours::textPrimary.withAlpha (0.88f)).withMultipliedAlpha (alpha));
-    if (uw > 0.0f)
-        drawText (g, parts.second, { x0 + nw + 3.0f, valueRow.getY(), uw, valueRow.getHeight() }, unitFont,
-                  colours::textTertiary.withMultipliedAlpha (alpha));
-    if (dragging)
-    {
-        g.setColour (binding.colour);
-        g.fillRoundedRectangle (juce::Rectangle<float> (x0, valueRow.getBottom(), nw + uw, 2.0f), 1.0f);
-    }
-
     if (hasKeyboardFocus (false))
-    {
-        g.setColour (colours::lilac);
-        g.drawEllipse (body.expanded (9.0f), 1.5f);
-    }
+        drawFocusRing (g, rb.reduced (1.0f), s * 0.5f);
 }
 
-void TactileKnob::mouseEnter (const juce::MouseEvent&)
+void RingKnob::mouseEnter (const juce::MouseEvent&)
 {
     hovering = true;
+    if (spec != nullptr)
+        setTooltip (label + "  " + valueText());
     repaint();
 }
 
-void TactileKnob::mouseExit (const juce::MouseEvent&)
+void RingKnob::mouseExit (const juce::MouseEvent&)
 {
     hovering = false;
     repaint();
 }
 
-void TactileKnob::applyNorm (float norm)
+void RingKnob::mouseDown (const juce::MouseEvent& e)
 {
-    if (binding.spec == nullptr)
+    if (spec == nullptr || locked)
         return;
-    const float v = normToParam (*binding.spec, norm);
-    if (juce::approximatelyEqual (v, value))
+    if (e.mods.isPopupMenu())
+    {
+        openValueEntry();
         return;
-    value = v;
-    repaint();
-    if (onValueChange)
-        onValueChange (v);
-}
-
-void TactileKnob::applyDiscrete (float newValue)
-{
-    if (binding.spec == nullptr || locked)
-        return;
-    const float v = std::clamp (newValue, binding.spec->minimum, binding.spec->maximum);
+    }
+    dragging = true;
+    dragMoved = false;
+    dragNorm = paramToNorm (*spec, value);
+    lastDragY = e.position.y;
+    if (onTouched)
+        onTouched();
     if (onGestureBegin)
         onGestureBegin();
+    repaint();
+}
+
+void RingKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! dragging || spec == nullptr)
+        return;
+    const float dy = e.position.y - lastDragY;
+    lastDragY = e.position.y;
+    if (std::abs (e.getDistanceFromDragStartY()) > 2 || std::abs (e.getDistanceFromDragStartX()) > 2)
+        dragMoved = true;
+    const float sensitivity = e.mods.isShiftDown() ? 900.0f : 220.0f;
+    dragNorm = std::clamp (dragNorm - dy / sensitivity, 0.0f, 1.0f);
+    applyNorm (dragNorm);
+}
+
+void RingKnob::mouseUp (const juce::MouseEvent& e)
+{
+    if (! dragging)
+        return;
+    dragging = false;
+    if (onGestureEnd)
+        onGestureEnd();
+    repaint();
+    if (! dragMoved && e.getNumberOfClicks() == 1 && size == Size::full && valueBounds().withTrimmedTop (16.0f).contains (e.position))
+        openValueEntry();
+}
+
+void RingKnob::mouseDoubleClick (const juce::MouseEvent&)
+{
+    if (spec != nullptr && ! locked)
+        applyDiscrete (spec->defaultValue);
+}
+
+void RingKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (spec == nullptr || locked)
+        return;
+    const float delta = (std::abs (wheel.deltaY) > std::abs (wheel.deltaX) ? wheel.deltaY : -wheel.deltaX) * (wheel.isReversed ? -1.0f : 1.0f);
+    if (std::abs (delta) < 1.0e-4f)
+        return;
+    const float step = e.mods.isShiftDown() ? 0.08f : 0.3f;
+    const float n = std::clamp (paramToNorm (*spec, value) + delta * step, 0.0f, 1.0f);
+    if (onTouched)
+        onTouched();
+    if (onGestureBegin)
+        onGestureBegin();
+    applyNorm (n);
+    if (onGestureEnd)
+        onGestureEnd();
+}
+
+bool RingKnob::keyPressed (const juce::KeyPress& key)
+{
+    if (spec == nullptr || locked)
+        return false;
+    const float step = key.getModifiers().isShiftDown() ? 0.005f : 0.02f;
+    if (key == juce::KeyPress::upKey || key == juce::KeyPress::rightKey)
+    {
+        applyDiscrete (normToParam (*spec, paramToNorm (*spec, value) + step));
+        return true;
+    }
+    if (key == juce::KeyPress::downKey || key == juce::KeyPress::leftKey)
+    {
+        applyDiscrete (normToParam (*spec, paramToNorm (*spec, value) - step));
+        return true;
+    }
+    if (key == juce::KeyPress::returnKey)
+    {
+        openValueEntry();
+        return true;
+    }
+    return false;
+}
+
+void RingKnob::applyNorm (float norm)
+{
+    if (spec == nullptr)
+        return;
+    float v = normToParam (*spec, norm);
+    if (snapper)
+        v = snapper (v);
     value = v;
     if (onValueChange)
         onValueChange (v);
+    setTooltip (label + "  " + valueText());
+    repaint();
+}
+
+void RingKnob::applyDiscrete (float newValue)
+{
+    if (spec == nullptr || locked)
+        return;
+    if (onTouched)
+        onTouched();
+    if (onGestureBegin)
+        onGestureBegin();
+    value = std::clamp (newValue, spec->minimum, spec->maximum);
+    if (onValueChange)
+        onValueChange (value);
     if (onGestureEnd)
         onGestureEnd();
     repaint();
 }
 
-void TactileKnob::openValueEntry()
+void RingKnob::openValueEntry()
 {
-    if (overlay == nullptr || binding.spec == nullptr || locked)
+    if (overlay == nullptr || spec == nullptr || locked)
         return;
-    juce::Component::SafePointer<TactileKnob> safe (this);
-    overlay->show (std::make_unique<ValueEntryPopover> (*binding.spec, value,
+    juce::Component::SafePointer<RingKnob> safe (this);
+    overlay->show (std::make_unique<ValueEntryPopover> (*spec, label, value,
                                                         [safe] (float v)
                                                         {
                                                             if (safe != nullptr)
                                                                 safe->applyDiscrete (v);
                                                         },
                                                         *overlay),
-                   boundsInOverlay (*overlay, *this), PopoverOverlay::Placement::below);
+                   boundsInOverlay (*overlay, *this), PopoverOverlay::Placement::above);
 }
 
-void TactileKnob::openContextMenu()
+std::unique_ptr<juce::AccessibilityHandler> RingKnob::createAccessibilityHandler()
 {
-    if (overlay == nullptr || binding.spec == nullptr)
-        return;
-    juce::Component::SafePointer<TactileKnob> safe (this);
-    const auto neutral = binding.spec->neutralValue;
-    const auto sugg = suggested;
-    std::vector<MenuItem> items;
-    items.push_back ({ "Reset to neutral", "dbl-click", [safe, neutral] { if (safe) safe->applyDiscrete (neutral); }, ! locked });
-    items.push_back ({ "Type value", juce::String::fromUTF8 ("\xe2\x8c\xa5 click"), [safe] { if (safe) safe->openValueEntry(); }, ! locked });
-    items.push_back ({ "Revert to suggestion", {}, [safe, sugg] { if (safe) safe->applyDiscrete (sugg); },
-                       ! locked && ! std::isnan (sugg) });
-    MenuPopover::open (*overlay, *this, std::move (items));
-}
-
-void TactileKnob::mouseDown (const juce::MouseEvent& e)
-{
-    if (binding.spec == nullptr)
-        return;
-    if (e.mods.isPopupMenu())
+    class ValueInterface final : public juce::AccessibilityRangedNumericValueInterface
     {
-        openContextMenu();
-        return;
-    }
-    if (locked)
-        return;
-    if (e.mods.isAltDown())
-    {
-        openValueEntry();
-        return;
-    }
-    dragging = true;
-    dragNorm = paramToNorm (*binding.spec, value);
-    lastDragY = e.position.y;
-    if (onGestureBegin)
-        onGestureBegin();
-    repaint();
+    public:
+        explicit ValueInterface (RingKnob& k) : knob (k) {}
+        bool isReadOnly() const override { return knob.locked; }
+        double getCurrentValue() const override { return knob.value; }
+        void setValue (double v) override { knob.applyDiscrete (static_cast<float> (v)); }
+        AccessibleValueRange getRange() const override
+        {
+            if (knob.spec == nullptr)
+                return {};
+            return { { knob.spec->minimum, knob.spec->maximum }, 0.0 };
+        }
+
+    private:
+        RingKnob& knob;
+    };
+    return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::slider,
+                                                         juce::AccessibilityActions {},
+                                                         juce::AccessibilityHandler::Interfaces { std::make_unique<ValueInterface> (*this) });
 }
 
-void TactileKnob::mouseDrag (const juce::MouseEvent& e)
-{
-    if (! dragging || binding.spec == nullptr)
-        return;
-    const float dy = lastDragY - e.position.y;
-    lastDragY = e.position.y;
-    const float scale = e.mods.isShiftDown() ? 0.1f : 1.0f;
-    dragNorm = std::clamp (dragNorm + dy / 200.0f * scale, 0.0f, 1.0f);
-    applyNorm (dragNorm);
-}
-
-void TactileKnob::mouseUp (const juce::MouseEvent&)
-{
-    if (! dragging)
-        return;
-    dragging = false;
-    if (onGestureEnd)
-        onGestureEnd();
-    repaint();
-}
-
-void TactileKnob::mouseDoubleClick (const juce::MouseEvent& e)
-{
-    if (binding.spec == nullptr || locked || e.mods.isPopupMenu())
-        return;
-    applyDiscrete (binding.spec->neutralValue);
-}
-
-void TactileKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
-{
-    if (wheel.isInertial || binding.spec == nullptr || locked)
-        return;
-    const float raw = std::abs (wheel.deltaY) > std::abs (wheel.deltaX) ? wheel.deltaY : -wheel.deltaX;
-    if (juce::approximatelyEqual (raw, 0.0f))
-        return;
-    const float fine = e.mods.isShiftDown() ? 0.1f : 1.0f;
-    const float delta = wheel.isSmooth ? raw * 0.35f * fine : (raw > 0.0f ? 0.01f : -0.01f) * fine;
-    if (! wheelGesture)
-    {
-        wheelGesture = true;
-        if (onGestureBegin)
-            onGestureBegin();
-    }
-    applyNorm (std::clamp (paramToNorm (*binding.spec, value) + delta, 0.0f, 1.0f));
-    startTimer (450);
-}
-
-void TactileKnob::timerCallback()
-{
-    stopTimer();
-    if (wheelGesture)
-    {
-        wheelGesture = false;
-        if (onGestureEnd)
-            onGestureEnd();
-    }
-}
-
-bool TactileKnob::keyPressed (const juce::KeyPress& key)
-{
-    if (binding.spec == nullptr)
-        return false;
-    if (key == juce::KeyPress::returnKey)
-    {
-        openValueEntry();
-        return true;
-    }
-    const bool up = key.getKeyCode() == juce::KeyPress::upKey || key.getKeyCode() == juce::KeyPress::rightKey;
-    const bool down = key.getKeyCode() == juce::KeyPress::downKey || key.getKeyCode() == juce::KeyPress::leftKey;
-    if (! up && ! down)
-        return false;
-    if (key.getModifiers().isAltDown() || key.getModifiers().isCommandDown())
-        return false;
-    const float step = key.getModifiers().isShiftDown() ? 0.001f : 0.01f;
-    const float n = std::clamp (paramToNorm (*binding.spec, value) + (up ? step : -step), 0.0f, 1.0f);
-    applyDiscrete (normToParam (*binding.spec, n));
-    return true;
-}
-
-std::unique_ptr<juce::AccessibilityHandler> TactileKnob::createAccessibilityHandler()
-{
-    return std::make_unique<juce::AccessibilityHandler> (
-        *this, juce::AccessibilityRole::slider, juce::AccessibilityActions {},
-        juce::AccessibilityHandler::Interfaces { std::make_unique<KnobValueInterface> (*this) });
-}
-
-AmountFader::AmountFader()
+HairSlider::HairSlider()
 {
     setWantsKeyboardFocus (true);
     setMouseClickGrabsKeyboardFocus (false);
-    setTitle ("Amount");
 }
 
-void AmountFader::setValue (float v)
+void HairSlider::setValue (float v)
 {
     if (dragging)
         return;
     const float c = std::clamp (v, 0.0f, 1.0f);
-    if (! juce::approximatelyEqual (c, value))
+    if (std::abs (c - value) > 1.0e-6f)
     {
         value = c;
         repaint();
     }
 }
 
-void AmountFader::setEditLocked (bool l)
+juce::Rectangle<float> HairSlider::track() const
 {
-    if (locked != l)
+    return getLocalBounds().toFloat().reduced (6.0f, 0.0f);
+}
+
+float HairSlider::valueAt (float x) const
+{
+    const auto t = track();
+    return std::clamp ((x - t.getX()) / std::max (1.0f, t.getWidth()), 0.0f, 1.0f);
+}
+
+void HairSlider::paint (juce::Graphics& g)
+{
+    const auto& c = pal();
+    const auto t = track();
+    const float cy = t.getCentreY();
+    const float alpha = locked ? 0.45f : 1.0f;
+    g.setColour (c.surfaceContainerHighest);
+    g.fillRoundedRectangle (juce::Rectangle<float> (t.getX(), cy - 1.0f, t.getWidth(), 2.0f), 1.0f);
+    const float x = t.getX() + t.getWidth() * value;
+    g.setColour (c.primary.withMultipliedAlpha (alpha));
+    g.fillRoundedRectangle (juce::Rectangle<float> (t.getX(), cy - 1.0f, x - t.getX(), 2.0f), 1.0f);
+    const float rad = dragging || hovering ? 6.0f : 5.0f;
+    if (dragging)
     {
-        locked = l;
-        repaint();
+        g.setColour (c.wash);
+        g.fillEllipse (juce::Rectangle<float> (22.0f, 22.0f).withCentre ({ x, cy }));
     }
-}
-
-juce::Rectangle<float> AmountFader::trackBounds() const
-{
-    return { 8.0f, 25.0f, static_cast<float> (getWidth()) - 16.0f, 4.0f };
-}
-
-float AmountFader::snap (float v) const noexcept
-{
-    for (const float d : { 0.0f, 0.5f, 1.0f })
-        if (std::abs (v - d) <= 0.02f)
-            return d;
-    return v;
-}
-
-void AmountFader::apply (float v)
-{
-    const float c = std::clamp (v, 0.0f, 1.0f);
-    if (juce::approximatelyEqual (c, value))
-        return;
-    value = c;
-    repaint();
-    if (onValueChange)
-        onValueChange (c);
-}
-
-void AmountFader::paint (juce::Graphics& g)
-{
-    const bool reduced = value < 0.995f;
-    const auto accent = reduced ? colours::rose : colours::lilac;
-    const float alpha = locked ? 0.55f : 1.0f;
-    auto r = getLocalBounds().toFloat();
-    auto label = r.removeFromTop (16.0f).reduced (2.0f, 0.0f);
-    drawCaps (g, "Amount", label, colours::textSecondary.withMultipliedAlpha (alpha));
-    drawText (g, juce::String (juce::roundToInt (value * 100.0f)) + " %", label, fonts::mono (12.0f, fonts::Weight::medium),
-              (reduced ? colours::rose : colours::textPrimary).withMultipliedAlpha (alpha), juce::Justification::centredRight);
-
-    const auto t = trackBounds();
-    g.setColour (colours::lineStrong);
-    g.fillRoundedRectangle (t, 2.0f);
-    g.setColour (accent.withMultipliedAlpha (alpha));
-    g.fillRoundedRectangle (t.withWidth (t.getWidth() * value), 2.0f);
-
-    for (const float d : { 0.0f, 0.5f, 1.0f })
-    {
-        const float x = t.getX() + t.getWidth() * d;
-        g.setColour (colours::textTertiary.withAlpha (0.8f));
-        g.fillRect (juce::Rectangle<float> (x - 0.5f, t.getBottom() + 4.0f, 1.0f, 3.0f));
-    }
-
-    const auto thumb = juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ t.getX() + t.getWidth() * value, t.getCentreY() });
-    g.setColour (colours::shadow.withAlpha (0.5f));
-    g.fillEllipse (thumb.translated (0.0f, 1.0f));
-    g.setColour (dragging ? colours::textPrimary : colours::raisedHover.brighter (0.35f));
-    g.fillEllipse (thumb);
-    g.setColour (accent.withMultipliedAlpha (alpha));
-    g.drawEllipse (thumb.reduced (1.0f), 1.5f);
-
+    g.setColour (c.primary.withMultipliedAlpha (alpha));
+    g.fillEllipse (juce::Rectangle<float> (rad * 2.0f, rad * 2.0f).withCentre ({ x, cy }));
     if (hasKeyboardFocus (false))
-        drawFocusRing (g, getLocalBounds().toFloat().reduced (2.0f), 6.0f);
+        drawFocusRing (g, juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ x, cy }), 6.0f);
 }
 
-void AmountFader::mouseDown (const juce::MouseEvent& e)
+void HairSlider::apply (float v)
+{
+    value = std::clamp (v, 0.0f, 1.0f);
+    if (onValueChange)
+        onValueChange (value);
+    repaint();
+}
+
+void HairSlider::mouseDown (const juce::MouseEvent& e)
 {
     if (locked)
         return;
-    if (e.mods.isAltDown() && overlay != nullptr)
-    {
-        juce::Component::SafePointer<AmountFader> safe (this);
-        overlay->show (std::make_unique<ValueEntryPopover> (kAmountSpec, value,
-                                                            [safe] (float v)
-                                                            {
-                                                                if (safe == nullptr)
-                                                                    return;
-                                                                if (safe->onGestureBegin) safe->onGestureBegin();
-                                                                safe->apply (v);
-                                                                if (safe->onGestureEnd) safe->onGestureEnd();
-                                                            },
-                                                            *overlay),
-                       boundsInOverlay (*overlay, *this), PopoverOverlay::Placement::below);
-        return;
-    }
     dragging = true;
     if (onGestureBegin)
         onGestureBegin();
-    const auto t = trackBounds();
-    const float thumbX = t.getX() + t.getWidth() * value;
-    if (std::abs (e.position.x - thumbX) > 9.0f)
-        apply ((e.position.x - t.getX()) / t.getWidth());
-    dragValue = value;
-    lastX = e.position.x;
-    repaint();
+    apply (valueAt (e.position.x));
 }
 
-void AmountFader::mouseDrag (const juce::MouseEvent& e)
+void HairSlider::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging)
         return;
-    const auto t = trackBounds();
-    const float dx = e.position.x - lastX;
-    lastX = e.position.x;
-    dragValue = std::clamp (dragValue + dx / t.getWidth() * (e.mods.isShiftDown() ? 0.1f : 1.0f), 0.0f, 1.0f);
-    apply (e.mods.isShiftDown() ? dragValue : snap (dragValue));
+    float v = valueAt (e.position.x);
+    if (! e.mods.isShiftDown())
+    {
+        const float snapped = std::round (v * 20.0f) / 20.0f;
+        if (std::abs (snapped - v) < 0.012f)
+            v = snapped;
+    }
+    apply (v);
 }
 
-void AmountFader::mouseUp (const juce::MouseEvent&)
+void HairSlider::mouseUp (const juce::MouseEvent&)
 {
     if (! dragging)
         return;
@@ -1347,7 +1315,7 @@ void AmountFader::mouseUp (const juce::MouseEvent&)
     repaint();
 }
 
-void AmountFader::mouseDoubleClick (const juce::MouseEvent&)
+void HairSlider::mouseDoubleClick (const juce::MouseEvent&)
 {
     if (locked)
         return;
@@ -1358,105 +1326,96 @@ void AmountFader::mouseDoubleClick (const juce::MouseEvent&)
         onGestureEnd();
 }
 
-void AmountFader::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+void HairSlider::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
 {
-    if (wheel.isInertial || locked)
-        return;
-    const float raw = std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? -wheel.deltaX : wheel.deltaY;
-    if (juce::approximatelyEqual (raw, 0.0f))
-        return;
-    const float fine = e.mods.isShiftDown() ? 0.1f : 1.0f;
-    const float delta = wheel.isSmooth ? raw * 0.35f * fine : (raw > 0.0f ? 0.01f : -0.01f) * fine;
-    if (! wheelGesture)
-    {
-        wheelGesture = true;
-        if (onGestureBegin)
-            onGestureBegin();
-    }
-    apply (value + delta);
-    startTimer (450);
-}
-
-void AmountFader::timerCallback()
-{
-    stopTimer();
-    if (wheelGesture)
-    {
-        wheelGesture = false;
-        if (onGestureEnd)
-            onGestureEnd();
-    }
-}
-
-bool AmountFader::keyPressed (const juce::KeyPress& key)
-{
-    const int code = key.getKeyCode();
-    if (code != juce::KeyPress::leftKey && code != juce::KeyPress::rightKey
-        && code != juce::KeyPress::upKey && code != juce::KeyPress::downKey)
-        return false;
     if (locked)
-        return true;
-    const float step = key.getModifiers().isShiftDown() ? 0.001f : 0.01f;
-    const bool up = code == juce::KeyPress::rightKey || code == juce::KeyPress::upKey;
+        return;
+    const float delta = std::abs (wheel.deltaY) > std::abs (wheel.deltaX) ? wheel.deltaY : -wheel.deltaX;
+    if (std::abs (delta) < 1.0e-4f)
+        return;
     if (onGestureBegin)
         onGestureBegin();
-    apply (value + (up ? step : -step));
+    apply (value + delta * 0.25f);
+    if (onGestureEnd)
+        onGestureEnd();
+}
+
+bool HairSlider::keyPressed (const juce::KeyPress& key)
+{
+    if (locked)
+        return false;
+    const float step = key.getModifiers().isShiftDown() ? 0.01f : 0.05f;
+    float next = value;
+    if (key == juce::KeyPress::rightKey || key == juce::KeyPress::upKey)
+        next += step;
+    else if (key == juce::KeyPress::leftKey || key == juce::KeyPress::downKey)
+        next -= step;
+    else
+        return false;
+    if (onGestureBegin)
+        onGestureBegin();
+    apply (next);
     if (onGestureEnd)
         onGestureEnd();
     return true;
 }
 
-std::unique_ptr<juce::AccessibilityHandler> AmountFader::createAccessibilityHandler()
+std::unique_ptr<juce::AccessibilityHandler> HairSlider::createAccessibilityHandler()
 {
-    juce::Component::SafePointer<AmountFader> safe (this);
-    return std::make_unique<juce::AccessibilityHandler> (
-        *this, juce::AccessibilityRole::slider, juce::AccessibilityActions {},
-        juce::AccessibilityHandler::Interfaces { std::make_unique<FaderValueInterface> (
-            [safe] { return safe != nullptr ? static_cast<double> (safe->getValue()) : 0.0; },
-            [safe] (double v)
-            {
-                if (safe == nullptr)
-                    return;
-                if (safe->onGestureBegin) safe->onGestureBegin();
-                safe->apply (static_cast<float> (v));
-                if (safe->onGestureEnd) safe->onGestureEnd();
-            }) });
-}
-
-void LedMeter::setLevels (float lit, float flicker, juce::Colour colour, bool active)
-{
-    litFraction = std::clamp (lit, 0.0f, 1.0f);
-    flickerAmount = std::clamp (flicker, 0.0f, 1.0f);
-    ledColour = colour;
-    isActive = active;
-    repaint();
-}
-
-void LedMeter::paint (juce::Graphics& g)
-{
-    auto r = getLocalBounds().toFloat();
-    drawWell (g, r, 5.0f);
-    constexpr int kSteps = 16;
-    auto inner = r.reduced (5.0f, 5.0f);
-    const float gap = 2.0f;
-    const float w = (inner.getWidth() - gap * static_cast<float> (kSteps - 1)) / static_cast<float> (kSteps);
-    const int litCount = juce::roundToInt (litFraction * static_cast<float> (kSteps));
-    for (int i = 0; i < kSteps; ++i)
+    class ValueInterface final : public juce::AccessibilityRangedNumericValueInterface
     {
-        const auto cell = juce::Rectangle<float> (inner.getX() + static_cast<float> (i) * (w + gap), inner.getY(), w, inner.getHeight());
-        const bool lit = i < litCount && isActive;
-        float a = 0.1f;
-        if (lit)
-        {
-            const float hash = std::fmod (std::sin (static_cast<float> (i) * 12.9898f + flickerAmount * 78.233f) * 43758.5453f, 1.0f);
-            a = 0.55f + 0.45f * (1.0f - flickerAmount * std::abs (hash));
-        }
-        else if (i < litCount)
-        {
-            a = 0.22f;
-        }
-        g.setColour (ledColour.withAlpha (a));
-        g.fillRoundedRectangle (cell, 1.5f);
+    public:
+        explicit ValueInterface (HairSlider& s) : slider (s) {}
+        bool isReadOnly() const override { return slider.locked; }
+        double getCurrentValue() const override { return slider.value; }
+        void setValue (double v) override { slider.apply (static_cast<float> (v)); }
+        AccessibleValueRange getRange() const override { return { { 0.0, 1.0 }, 0.01 }; }
+
+    private:
+        HairSlider& slider;
+    };
+    return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::slider,
+                                                         juce::AccessibilityActions {},
+                                                         juce::AccessibilityHandler::Interfaces { std::make_unique<ValueInterface> (*this) });
+}
+
+SwitchToggle::SwitchToggle (const juce::String& name)
+    : juce::Button (name)
+{
+    setClickingTogglesState (true);
+    setWantsKeyboardFocus (true);
+    setMouseClickGrabsKeyboardFocus (false);
+}
+
+void SwitchToggle::paintButton (juce::Graphics& g, bool highlighted, bool)
+{
+    const auto& c = pal();
+    const bool on = getToggleState();
+    auto r = getLocalBounds().toFloat().withSizeKeepingCentre (36.0f, 20.0f);
+    const float rad = r.getHeight() * 0.5f;
+    if (on)
+    {
+        g.setColour (c.primary);
+        g.fillRoundedRectangle (r, rad);
+        const auto knob = juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ r.getRight() - 10.0f, r.getCentreY() });
+        g.setColour (c.onPrimary);
+        g.fillEllipse (knob);
     }
+    else
+    {
+        g.setColour (c.surfaceContainerHighest);
+        g.fillRoundedRectangle (r, rad);
+        g.setColour (c.outline);
+        g.drawRoundedRectangle (r.reduced (0.75f), rad - 0.75f, 1.5f);
+        const auto knob = juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ r.getX() + 10.0f, r.getCentreY() });
+        g.fillEllipse (knob);
+    }
+    if (highlighted)
+    {
+        g.setColour (stateLayer (0.06f));
+        g.fillEllipse (juce::Rectangle<float> (28.0f, 28.0f).withCentre ({ on ? r.getRight() - 10.0f : r.getX() + 10.0f, r.getCentreY() }));
+    }
+    if (hasKeyboardFocus (false))
+        drawFocusRing (g, r, rad);
 }
 }

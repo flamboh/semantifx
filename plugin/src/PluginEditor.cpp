@@ -21,7 +21,6 @@ public:
           selector (manager, 0, 2, 0, 2, false, false, true, false)
     {
         addAndMakeVisible (selector);
-        done.setStyle (ui::RaisedKey::Style::primary);
         done.onClick = [this] { overlay.dismiss(); };
         addAndMakeVisible (done);
         setWantsKeyboardFocus (true);
@@ -30,42 +29,39 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        ui::drawText (g, "Audio device", { 4.0f, 0.0f, 300.0f, 24.0f }, ui::fonts::ui (15.0f, ui::fonts::Weight::semibold),
-                      ui::colours::textPrimary);
-        ui::drawText (g, "Live input stays off until you turn on MIC.", { 4.0f, 22.0f, 400.0f, 18.0f }, ui::fonts::ui (12.0f),
-                      ui::colours::textTertiary);
+        const auto& c = ui::pal();
+        ui::drawText (g, "Audio device", { 4.0f, 0.0f, 300.0f, 24.0f }, ui::fonts::ui (15.0f, ui::fonts::Weight::semibold), c.onSurface);
+        ui::drawText (g, "Live input stays off until you turn on the mic.", { 4.0f, 22.0f, 400.0f, 18.0f }, ui::fonts::ui (12.0f),
+                      c.onSurfaceVariant);
     }
 
     void resized() override
     {
-        selector.setBounds (0, 46, getWidth(), getHeight() - 46 - 40);
-        done.setBounds (getWidth() - 88, getHeight() - 32, 88, 32);
+        selector.setBounds (0, 46, getWidth(), getHeight() - 46 - 44);
+        const int w = static_cast<int> (std::ceil (done.idealWidth()));
+        done.setBounds (getWidth() - w, getHeight() - 34, w, 34);
     }
 
 private:
     ui::PopoverOverlay& overlay;
     juce::AudioDeviceSelectorComponent selector;
-    ui::RaisedKey done { "Done" };
+    ui::TextPill done { "Done", ui::TextPill::Style::primary };
 };
 #endif
 }
 
 void SemantiFXAudioProcessorEditor::ScaledRoot::paint (juce::Graphics& g)
 {
-    g.fillAll (ui::colours::chassis);
-    const auto panel = juce::Rectangle<float> (20.0f, 236.0f, 1040.0f, 388.0f);
-    g.setColour (ui::colours::panel);
-    g.fillRoundedRectangle (panel, 10.0f);
+    g.fillAll (ui::pal().surface);
 }
 
 SemantiFXAudioProcessorEditor::SemantiFXAudioProcessorEditor (SemantiFXAudioProcessor& p, bool connectToEngine)
     : juce::AudioProcessorEditor (p),
       audioProcessor (p),
       context (p, clock, overlay),
-      topBar (context),
-      captureStrip (context),
+      header (context),
       inspector (context),
-      chainStrip (context),
+      chainRail (context),
       footer (context)
 {
     setLookAndFeel (&lookAndFeel);
@@ -73,28 +69,27 @@ SemantiFXAudioProcessorEditor::SemantiFXAudioProcessorEditor (SemantiFXAudioProc
     setWantsKeyboardFocus (true);
 
     root.setBounds (0, 0, kDesignWidth, kDesignHeight);
+    root.setOpaque (true);
     addAndMakeVisible (root);
 
-    topBar.setBounds (0, 0, kDesignWidth, 64);
-    captureStrip.setBounds (0, 64, kDesignWidth, 56);
-    inspector.setBounds (20, 236, 1040, 388);
-    chainStrip.setBounds (0, 120, kDesignWidth, 120);
-    footer.setBounds (0, 628, kDesignWidth, 52);
-    root.addAndMakeVisible (topBar);
-    root.addAndMakeVisible (captureStrip);
+    header.setBounds (0, 0, kDesignWidth, ui::HeaderBar::kHeight);
+    inspector.setBounds (0, kInspectorTop, kDesignWidth, kInspectorHeight);
+    chainRail.setBounds (0, kRailTop, kDesignWidth, ui::ChainRail::kHeight);
+    footer.setBounds (0, kFooterTop, kDesignWidth, ui::FooterBar::kHeight);
     root.addAndMakeVisible (inspector);
-    root.addAndMakeVisible (chainStrip);
+    root.addAndMakeVisible (header);
+    root.addAndMakeVisible (chainRail);
     root.addAndMakeVisible (footer);
-    topBar.getTray().setBounds (56, 54, 560, 36);
-    root.addChildComponent (topBar.getTray());
     overlay.setBounds (root.getLocalBounds());
     root.addChildComponent (overlay);
 
-    topBar.onEscape = [this] { handleEscape(); };
-    context.onFocusPrompt = [this] { topBar.focusPrompt(); };
+    header.onEscape = [this] { handleEscape(); };
+    context.onFocusPrompt = [this] { header.focusPrompt(); };
     context.onScaleRequested = [this] (float s) { setUiScale (s); };
     context.onTooltipsToggled = [this] (bool on) { setTooltipsEnabled (on); };
-    captureStrip.onOpenAudioSettings = [this] { openAudioSettings(); };
+    context.onThemeChanged = [this] { applyTheme(); };
+    context.onOpenAudioSettings = [this] { openAudioSettings(); };
+    footer.onOpenAudioSettings = [this] { openAudioSettings(); };
 
 #if SEMANTIFX_HAS_STANDALONE_HOLDER
     if (auto* holder = juce::StandalonePluginHolder::getInstance())
@@ -158,6 +153,22 @@ void SemantiFXAudioProcessorEditor::setUiScale (float scale)
     setSize (juce::roundToInt (kDesignWidth * s), juce::roundToInt (kDesignHeight * s));
 }
 
+void SemantiFXAudioProcessorEditor::setThemeMode (ui::ThemeMode mode)
+{
+    if (mode == context.themeMode())
+        applyTheme();
+    else
+        context.setThemeMode (mode);
+}
+
+void SemantiFXAudioProcessorEditor::applyTheme()
+{
+    lookAndFeel.applyTheme();
+    sendLookAndFeelChange();
+    repaint();
+    root.repaint();
+}
+
 void SemantiFXAudioProcessorEditor::setTooltipsEnabled (bool enabled)
 {
     if (enabled && tooltipWindow == nullptr)
@@ -174,21 +185,22 @@ void SemantiFXAudioProcessorEditor::setTooltipsEnabled (bool enabled)
 
 void SemantiFXAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (ui::colours::chassis);
+    g.fillAll (ui::pal().surface);
 }
 
 void SemantiFXAudioProcessorEditor::paintOverChildren (juce::Graphics& g)
 {
     if (! dropHover)
         return;
+    const auto& c = ui::pal();
     const auto r = getLocalBounds().toFloat().reduced (3.0f);
-    g.setColour (ui::colours::lilac.withAlpha (0.08f));
-    g.fillRoundedRectangle (r, 10.0f);
-    g.setColour (ui::colours::lilac);
-    g.drawRoundedRectangle (r, 10.0f, 2.0f);
+    g.setColour (c.primary.withAlpha (0.08f));
+    g.fillRoundedRectangle (r, 14.0f);
+    g.setColour (c.primary);
+    g.drawRoundedRectangle (r, 14.0f, 2.0f);
     const float s = static_cast<float> (getWidth()) / kDesignWidth;
     ui::drawText (g, "Drop to load this audio as the loop", r.withSizeKeepingCentre (r.getWidth(), 40.0f * s),
-                  ui::fonts::ui (16.0f * s, ui::fonts::Weight::semibold), ui::colours::textPrimary, juce::Justification::centred);
+                  ui::fonts::ui (16.0f * s, ui::fonts::Weight::semibold), c.onSurface, juce::Justification::centred);
 }
 
 void SemantiFXAudioProcessorEditor::resized()
@@ -222,7 +234,7 @@ bool SemantiFXAudioProcessorEditor::handleEscape()
         overlay.dismiss();
         return true;
     }
-    if (chainStrip.cancelDrag() || inspector.cancelActiveDrag())
+    if (chainRail.cancelDrag() || inspector.cancelActiveDrag())
         return true;
     const auto& s = context.state();
     if (s.request.active || s.previewActive)
@@ -233,11 +245,21 @@ bool SemantiFXAudioProcessorEditor::handleEscape()
     if (context.promptText.isNotEmpty())
     {
         context.promptText.clear();
-        topBar.setPromptText ({});
+        header.setPromptText ({});
         context.notifyLocalChange();
         return true;
     }
     return false;
+}
+
+bool SemantiFXAudioProcessorEditor::togglePlayback()
+{
+    if (! footer.isStandalone())
+        return false;
+    auto& player = audioProcessor.getAuditionPlayer();
+    player.setPlaying (! player.isPlaying());
+    context.notifyLocalChange();
+    return true;
 }
 
 bool SemantiFXAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
@@ -262,7 +284,7 @@ bool SemantiFXAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
     }
     if (mods.isCommandDown() && (key.getKeyCode() == 'L' || key.getKeyCode() == 'l'))
     {
-        topBar.focusPrompt();
+        header.focusPrompt();
         return true;
     }
     if (mods.isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z'))
@@ -273,6 +295,27 @@ bool SemantiFXAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
             audioProcessor.redo();
         else
             audioProcessor.undo();
+        context.refresh (true);
+        return true;
+    }
+    if (header.isPromptFocused() || mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+        return false;
+    if (key.getKeyCode() == juce::KeyPress::spaceKey)
+    {
+        if (togglePlayback())
+            return true;
+        const int slot = context.state().selectedSlot;
+        if (slot >= 0 && context.isInAudible (slot))
+        {
+            context.toggleBypass (slot);
+            return true;
+        }
+        return false;
+    }
+    const auto ch = juce::CharacterFunctions::toUpperCase (key.getTextCharacter());
+    if (ch == 'A' || ch == 'B')
+    {
+        audioProcessor.setAbDry (ch == 'B');
         context.refresh (true);
         return true;
     }
@@ -287,7 +330,7 @@ bool SemantiFXAudioProcessorEditor::isAudioFile (const juce::String& path)
 
 bool SemantiFXAudioProcessorEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    if (! captureStrip.isStandalone())
+    if (! footer.isStandalone())
         return false;
     for (const auto& f : files)
         if (isAudioFile (f))
@@ -314,7 +357,7 @@ void SemantiFXAudioProcessorEditor::filesDropped (const juce::StringArray& files
     for (const auto& f : files)
         if (isAudioFile (f))
         {
-            captureStrip.loadAudioFile (juce::File (f));
+            footer.loadAudioFile (juce::File (f));
             return;
         }
 }

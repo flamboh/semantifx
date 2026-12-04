@@ -59,16 +59,18 @@ protected:
     double getDbMin() const noexcept { return dbMin; }
     double getDbMax() const noexcept { return dbMax; }
 
-    void paintGrid (juce::Graphics& g, double dbStep) const;
+    void paintBackdrop (juce::Graphics& g) const;
     void paintSpectrum (juce::Graphics& g) const;
-    juce::Path buildCurve (const std::function<double (double)>& magnitudeDb, int points = 240) const;
+    juce::Path buildCurve (const std::function<double (double)>& magnitudeDb, int points = 280) const;
     juce::Path closeToBaseline (const juce::Path& curve, float baselineY) const;
+    juce::Path regionBetween (const std::function<double (double)>& upper, const std::function<double (double)>& lower,
+                              double fromHz, double toHz, int points = 160) const;
 
     SpectrumAnalyzer preAnalyzer;
     SpectrumAnalyzer postAnalyzer;
 
 private:
-    double dbMin { -48.0 };
+    double dbMin { -12.0 };
     double dbMax { 12.0 };
     std::vector<float> pullBuffer;
 };

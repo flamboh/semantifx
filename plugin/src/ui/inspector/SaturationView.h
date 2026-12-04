@@ -14,7 +14,6 @@ public:
     void paint (juce::Graphics& g) override;
     void liveTick (double dtSeconds) override;
     void slotChanged() override;
-
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -23,40 +22,26 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
+    static int topologyIndex (float topology) noexcept;
+    static float topologyValue (int index) noexcept;
+
 private:
-    enum Handle
-    {
-        driveHandle = 0,
-        topologyHandle = 1,
-    };
+    static constexpr double kMinDb = -48.0;
+    static constexpr double kMaxDb = 0.0;
+    static constexpr int kHarmonics = 10;
 
-    static constexpr int kTrailLength = 18;
-
-    juce::Rectangle<float> plotArea() const noexcept;
-    juce::Rectangle<float> harmonicsArea() const noexcept;
-    juce::Rectangle<float> trackArea() const noexcept;
-    juce::Rectangle<float> gritArea() const noexcept;
-    juce::Rectangle<float> hissArea() const noexcept;
-    juce::Rectangle<float> toneArea() const noexcept;
+    float splitX() const noexcept;
+    float baselineY() const noexcept;
+    float pxPerDb() const noexcept;
     float xForDb (double db) const noexcept;
+    double dbForX (float x) const noexcept;
     float yForDb (double db) const noexcept;
-    float xForTopology (float t) const noexcept;
-    float topologyForX (float x) const noexcept;
-    juce::Point<float> driveHandlePos() const noexcept;
-    juce::Path buildTransfer (float drive, float topo, float asym, float grit, bool negative) const;
-    int handleAt (juce::Point<float> p) const noexcept;
-    juce::String topologyLabel (float t) const;
+    double outputDb (const float* p, double inputDb) const noexcept;
+    juce::Point<float> driveHandle() const noexcept;
+    std::array<float, kHarmonics> harmonicsDb (const float* p) const noexcept;
+    void paintTransfer (juce::Graphics& g, const float* p);
+    void paintHarmonics (juce::Graphics& g, const float* p);
 
-    void paintTransfer (juce::Graphics& g);
-    void paintHarmonics (juce::Graphics& g);
-    void paintSide (juce::Graphics& g);
-    void paintLeds (juce::Graphics& g, juce::Rectangle<float> r, float lit, float flicker, bool active) const;
-
-    std::array<float, kTrailLength> trail {};
-    int trailPos { 0 };
     float inputPeak { 0.0f };
-    float hissGate { 0.0f };
-    float dragStartValue { 0.0f };
-    float dragStartY { 0.0f };
 };
 }

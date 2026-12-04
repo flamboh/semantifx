@@ -1,30 +1,22 @@
 #pragma once
 
 #include "EffectView.h"
+#include "EqView.h"
 
+#include <array>
 #include <memory>
 #include <vector>
 
 namespace semantifx::ui
 {
-class EqBandSelector final : public juce::Component
-{
-public:
-    std::function<void (int)> onSelect;
-    void setSelected (int band);
-    void paint (juce::Graphics& g) override;
-    void mouseDown (const juce::MouseEvent& e) override;
-    bool keyPressed (const juce::KeyPress& key) override;
-
-private:
-    juce::Rectangle<float> chipBounds (int band) const;
-    int selected { 3 };
-};
-
 class ModuleInspector final : public juce::Component,
                               public UiContext::Listener
 {
 public:
+    static constexpr int kCanvasTop = 4;
+    static constexpr int kCanvasHeight = 296;
+    static constexpr int kRowTop = kCanvasTop + kCanvasHeight;
+
     explicit ModuleInspector (UiContext& context);
     ~ModuleInspector() override;
 
@@ -35,35 +27,38 @@ public:
     EffectView* getView() const noexcept { return view.get(); }
 
 private:
-    struct RailItem
+    struct RingItem
     {
         int param { -1 };
         juce::String label;
-        bool divider { false };
+        RingKnob::Size size { RingKnob::Size::full };
     };
 
     void syncSlot();
-    void buildRail();
-    void layoutRail();
-    void updateKnobs();
-    void openHeaderMenu();
-    std::vector<RailItem> railSpecFor (int typeIndex) const;
-    juce::Rectangle<int> headerArea() const;
-    juce::Rectangle<int> wellArea() const;
-    juce::Rectangle<int> railArea() const;
+    void buildControls();
+    void layoutControls();
+    void updateControls();
+    std::vector<RingItem> ringsFor (int typeIndex) const;
+    std::vector<juce::Component*> accessoriesFor (int typeIndex);
     int currentSlot() const noexcept;
+    void seedFocus (int slotIndex);
+    void applyModulationCharacter (int index);
+    juce::Rectangle<int> canvasBounds() const noexcept;
+    juce::Rectangle<int> rowBounds() const noexcept;
 
     UiContext& ctx;
     std::unique_ptr<EffectView> view;
     int viewType { -1 };
-    int shownSlot { -1 };
-    int railBand { -1 };
-    RaisedKey resetKey { "Reset" };
-    RaisedKey menuKey { "More" };
-    EqBandSelector bandSelector;
-    std::vector<std::unique_ptr<TactileKnob>> knobs;
-    std::vector<int> knobParams;
-    std::vector<float> dividerXs;
-    std::vector<std::unique_ptr<RaisedKey>> chips;
+    int shownSlot { -2 };
+    int builtBand { -1 };
+    EqBandShapes bandShapes;
+    PillSegments topologyPill { juce::StringArray { "Tube", "Tape", "Fuzz" } };
+    PillSegments characterPill { juce::StringArray { "Chorus", "Flanger", "Tape" } };
+    PillSegments delayModePill { juce::StringArray { "Stereo", "Ping-pong" } };
+    PillSegments syncPill { juce::StringArray { "Free", "Sync" } };
+    std::vector<std::unique_ptr<RingKnob>> rings;
+    std::vector<int> ringParams;
+    std::vector<std::unique_ptr<TextPill>> starters;
+    std::array<bool, 14> focusSeeded {};
 };
 }

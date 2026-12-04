@@ -2,7 +2,6 @@
 
 #include "CompressorView.h"
 #include "DelayView.h"
-#include "EqView.h"
 #include "FilterView.h"
 #include "ModulationView.h"
 #include "ReverbView.h"
@@ -12,14 +11,15 @@ namespace semantifx::ui
 {
 namespace
 {
-constexpr float kColumn = 88.0f;
-constexpr float kDividerPad = 16.0f;
+constexpr float kFullColumn = 146.0f;
+constexpr float kCompactColumn = 88.0f;
+constexpr float kAccessoryGap = 12.0f;
+constexpr float kGroupGap = 40.0f;
 
-const juce::StringArray& shapeChips()
+const juce::StringArray& starterPrompts()
 {
-    static const juce::StringArray chips { "warm tape", "telephone", "lo-fi cassette", "big hall",
-                                           "tight punchy drums", "airy vocal", "dreamy chorus", "slapback" };
-    return chips;
+    static const juce::StringArray prompts { "warm tape", "telephone", "big hall", "airy vocal", "slapback echo" };
+    return prompts;
 }
 
 std::unique_ptr<EffectView> makeView (UiContext& ctx, int typeIndex)
@@ -38,127 +38,49 @@ std::unique_ptr<EffectView> makeView (UiContext& ctx, int typeIndex)
 }
 }
 
-juce::Rectangle<float> EqBandSelector::chipBounds (int band) const
-{
-    return { static_cast<float> (band) * 48.0f, 0.0f, 44.0f, 28.0f };
-}
-
-void EqBandSelector::setSelected (int band)
-{
-    if (band != selected)
-    {
-        selected = band;
-        repaint();
-    }
-}
-
-void EqBandSelector::paint (juce::Graphics& g)
-{
-    for (int b = 0; b < 6; ++b)
-    {
-        const auto r = chipBounds (b).translated (0.0f, (static_cast<float> (getHeight()) - 28.0f) * 0.5f);
-        const auto c = eqBandColour (b);
-        const bool on = b == selected;
-        if (on)
-        {
-            drawRaised (g, r, 6.0f, c);
-        }
-        else
-        {
-            g.setColour (c.withAlpha (0.12f));
-            g.fillRoundedRectangle (r, 6.0f);
-            g.setColour (c.withAlpha (0.5f));
-            g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, hairline (g));
-        }
-        const auto numFont = fonts::mono (10.0f, fonts::Weight::medium);
-        const auto nameFont = fonts::ui (11.0f, fonts::Weight::semibold);
-        const juce::String num (b + 1);
-        const juce::String name (eqBandShortName (b));
-        const float nw = fonts::textWidth (numFont, num);
-        const float tw = nw + 3.0f + fonts::textWidth (nameFont, name);
-        const float x0 = r.getCentreX() - tw * 0.5f;
-        const auto fg = on ? colours::ink : c;
-        drawText (g, num, { x0, r.getY(), nw + 1.0f, r.getHeight() }, numFont, fg.withMultipliedAlpha (0.7f));
-        drawText (g, name, { x0 + nw + 3.0f, r.getY(), tw - nw, r.getHeight() }, nameFont, fg);
-    }
-    drawCaps (g, "Band", { 0.0f, static_cast<float> (getHeight()) * 0.5f + 18.0f, 284.0f, 14.0f },
-              colours::textTertiary, juce::Justification::centred);
-}
-
-void EqBandSelector::mouseDown (const juce::MouseEvent& e)
-{
-    for (int b = 0; b < 6; ++b)
-    {
-        const auto r = chipBounds (b).translated (0.0f, (static_cast<float> (getHeight()) - 28.0f) * 0.5f);
-        if (r.expanded (3.0f).contains (e.position))
-        {
-            setSelected (b);
-            if (onSelect)
-                onSelect (b);
-            return;
-        }
-    }
-}
-
-bool EqBandSelector::keyPressed (const juce::KeyPress& key)
-{
-    if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
-    {
-        const int next = std::clamp (selected + (key == juce::KeyPress::rightKey ? 1 : -1), 0, 5);
-        setSelected (next);
-        if (onSelect)
-            onSelect (next);
-        return true;
-    }
-    return false;
-}
-
 ModuleInspector::ModuleInspector (UiContext& context)
     : ctx (context)
 {
     setOpaque (false);
-    resetKey.setStyle (RaisedKey::Style::neutral);
-    resetKey.setTooltip ("Reset module to neutral (undoable)");
-    resetKey.onClick = [this]
+
+    bandShapes.onSelect = [this] (int band)
     {
-        const int s = currentSlot();
-        if (s < 0 || ctx.editsLocked())
-            return;
-        const auto slot = slots::slotAt (s);
-        const auto& type = protocol::effectTypes[static_cast<std::size_t> (slot.typeIndex)];
-        ctx.beginParamGesture();
-        for (std::size_t p = 0; p < type.parameterCount; ++p)
-            ctx.setParam (s, static_cast<int> (p), protocol::parameters[type.firstParameter + p].neutralValue);
-        ctx.endParamGesture();
+        if (auto* eq = dynamic_cast<EqView*> (view.get()))
+            eq->selectBand (band);
     };
-    addAndMakeVisible (resetKey);
-
-    menuKey.setGlyph (glyphs::dots(), true);
-    menuKey.setButtonText ({});
-    menuKey.setTitle ("Module actions");
-    menuKey.setTooltip ("Module actions");
-    menuKey.onClick = [this] { openHeaderMenu(); };
-    addAndMakeVisible (menuKey);
-
-    bandSelector.setWantsKeyboardFocus (true);
-    bandSelector.setTitle ("EQ band");
-    bandSelector.onSelect = [this] (int band)
+    topologyPill.onChange = [this] (int i)
     {
-        const int s = currentSlot();
-        if (s < 0)
+        if (shownSlot >= 0 && ! ctx.editsLocked())
+            ctx.setParamDiscrete (shownSlot, 1, SaturationView::topologyValue (i));
+    };
+    characterPill.onChange = [this] (int i) { applyModulationCharacter (i); };
+    delayModePill.onChange = [this] (int i)
+    {
+        if (shownSlot >= 0 && ! ctx.editsLocked())
+            ctx.setParamDiscrete (shownSlot, 2, i == 1 ? 1.0f : 0.0f);
+    };
+    syncPill.onChange = [this] (int i)
+    {
+        if (shownSlot < 0)
             return;
-        ctx.eqSelectedBand[static_cast<std::size_t> (s)] = band;
+        ctx.delaySync[static_cast<std::size_t> (shownSlot)] = i == 1;
+        if (i == 1 && ! ctx.editsLocked())
+            ctx.setParamDiscrete (shownSlot, 0, DelayView::snapToDivision (ctx.paramValue (shownSlot, 0), ctx.processor.getHostBpm()));
         ctx.notifyLocalChange();
     };
-    addChildComponent (bandSelector);
-
-    for (const auto& text : shapeChips())
+    syncPill.setSegmentTooltip (0, "Set the echo time in milliseconds");
+    syncPill.setSegmentTooltip (1, "Lock the echo time to note lengths at the host tempo");
+    for (auto* pill : { &topologyPill, &characterPill, &delayModePill, &syncPill })
     {
-        auto chip = std::make_unique<RaisedKey> (text);
-        chip->setButtonText (text);
-        chip->setStyle (RaisedKey::Style::neutral);
-        chip->setCornerRadius (15.0f);
-        chip->setLabelFont (fonts::ui (13.0f, fonts::Weight::medium));
+        pill->setFontSize (12.5f);
+        addChildComponent (*pill);
+    }
+    addChildComponent (bandShapes);
+
+    for (const auto& text : starterPrompts())
+    {
+        auto chip = std::make_unique<TextPill> (text, TextPill::Style::outline);
+        chip->setFontSize (13.0f);
         chip->onClick = [this, text]
         {
             ctx.promptText = text;
@@ -168,7 +90,7 @@ ModuleInspector::ModuleInspector (UiContext& context)
                 ctx.onFocusPrompt();
         };
         addChildComponent (*chip);
-        chips.push_back (std::move (chip));
+        starters.push_back (std::move (chip));
     }
 
     ctx.addListener (this);
@@ -188,36 +110,49 @@ int ModuleInspector::currentSlot() const noexcept
     return -1;
 }
 
-juce::Rectangle<int> ModuleInspector::headerArea() const
+juce::Rectangle<int> ModuleInspector::canvasBounds() const noexcept
 {
-    return { 16, 8, getWidth() - 32, 28 };
+    return { 0, kCanvasTop, getWidth(), kCanvasHeight };
 }
 
-juce::Rectangle<int> ModuleInspector::wellArea() const
+juce::Rectangle<int> ModuleInspector::rowBounds() const noexcept
 {
-    return { 16, 44, getWidth() - 32, 220 };
+    return { 0, kRowTop, getWidth(), std::max (0, getHeight() - kRowTop) };
 }
 
-juce::Rectangle<int> ModuleInspector::railArea() const
+std::vector<ModuleInspector::RingItem> ModuleInspector::ringsFor (int typeIndex) const
 {
-    return { 16, 272, getWidth() - 32, 96 };
+    using S = RingKnob::Size;
+    switch (typeIndex)
+    {
+        case 0: return { { 0, "Low cut", S::full }, { 1, "Low Q", S::full }, { 2, "High cut", S::full }, { 3, "High Q", S::full } };
+        case 1:
+        {
+            const int band = shownSlot >= 0 ? std::clamp (ctx.eqSelectedBand[static_cast<std::size_t> (shownSlot)], 0, 5) : 0;
+            return { { band * 3 + 1, "Freq", S::full }, { band * 3, "Gain", S::full }, { band * 3 + 2, "Q", S::full } };
+        }
+        case 2: return { { 0, "Drive", S::full }, { 3, "Tone", S::full }, { 6, "Mix", S::full },
+                         { 2, "Bias", S::compact }, { 4, "Grit", S::compact }, { 5, "Hiss", S::compact } };
+        case 3: return { { 0, "Threshold", S::full }, { 1, "Ratio", S::full }, { 4, "Knee", S::full }, { 2, "Attack", S::full },
+                         { 3, "Release", S::full }, { 5, "Makeup", S::full }, { 6, "Mix", S::full } };
+        case 4: return { { 0, "Delay", S::full }, { 1, "Rate", S::full }, { 2, "Depth", S::full }, { 3, "Drift", S::full },
+                         { 4, "Stereo", S::full }, { 5, "Mix", S::full } };
+        case 5: return { { 0, "Time", S::full }, { 1, "Feedback", S::full }, { 4, "Low cut", S::full }, { 3, "Damping", S::full },
+                         { 5, "Mix", S::full } };
+        case 6: return { { 2, "Decay", S::full }, { 1, "Size", S::full }, { 3, "Damping", S::full }, { 0, "Predelay", S::full },
+                         { 4, "Width", S::full }, { 5, "Mix", S::full } };
+        default: return {};
+    }
 }
 
-std::vector<ModuleInspector::RailItem> ModuleInspector::railSpecFor (int typeIndex) const
+std::vector<juce::Component*> ModuleInspector::accessoriesFor (int typeIndex)
 {
     switch (typeIndex)
     {
-        case 0: return { { 0, "HPF Freq" }, { 1, "HPF Q" }, { -1, {}, true }, { 2, "LPF Freq" }, { 3, "LPF Q" } };
-        case 2: return { { 0, "Drive" }, { 2, "Asym" }, { -1, {}, true }, { 3, "Tone" }, { -1, {}, true },
-                         { 4, "Grit" }, { 5, "Hiss" }, { 6, "Mix" } };
-        case 3: return { { 0, "Thresh" }, { 1, "Ratio" }, { 4, "Knee" }, { -1, {}, true }, { 2, "Attack" },
-                         { 3, "Release" }, { -1, {}, true }, { 5, "Makeup" }, { 6, "Mix" } };
-        case 4: return { { 0, "Delay" }, { 1, "Rate" }, { 2, "Depth" }, { -1, {}, true }, { 3, "Drift" },
-                         { 4, "Stereo" }, { 5, "Mix" } };
-        case 5: return { { 0, "Time" }, { 1, "Feedback" }, { -1, {}, true }, { 2, "Ping-Pong" }, { -1, {}, true },
-                         { 4, "Low Cut" }, { 3, "Damping" }, { 5, "Mix" } };
-        case 6: return { { 0, "Pre-Delay" }, { 1, "Size" }, { 2, "Decay" }, { -1, {}, true }, { 3, "Damping" },
-                         { 4, "Width" }, { 5, "Mix" } };
+        case 1: return { &bandShapes };
+        case 2: return { &topologyPill };
+        case 4: return { &characterPill };
+        case 5: return { &delayModePill, &syncPill };
         default: return {};
     }
 }
@@ -233,80 +168,87 @@ void ModuleInspector::syncSlot()
         view = type >= 0 ? makeView (ctx, type) : nullptr;
         viewType = type;
         if (view != nullptr)
+        {
             addAndMakeVisible (*view);
+            view->toBack();
+        }
         shownSlot = -2;
     }
     if (s != shownSlot)
     {
+        seedFocus (s);
         shownSlot = s;
         if (view != nullptr)
             view->setSlot (s);
-        railBand = -1;
-        buildRail();
+        buildControls();
     }
-    else if (type == 1 && s >= 0 && ctx.eqSelectedBand[static_cast<std::size_t> (s)] != railBand)
+    else if (type == 1 && s >= 0 && ctx.eqSelectedBand[static_cast<std::size_t> (s)] != builtBand)
     {
-        buildRail();
+        buildControls();
     }
 
-    for (auto& chip : chips)
-        chip->setVisible (s < 0);
-    resetKey.setVisible (s >= 0);
-    menuKey.setVisible (s >= 0);
+    for (auto& chip : starters)
+        chip->setVisible (s < 0 && ! (ctx.state().selectedSlot >= 0 && ctx.state().previewActive));
     resized();
     repaint();
 }
 
-void ModuleInspector::buildRail()
+void ModuleInspector::seedFocus (int slotIndex)
 {
-    for (auto& k : knobs)
+    if (slotIndex < 0 || focusSeeded[static_cast<std::size_t> (slotIndex)])
+        return;
+    focusSeeded[static_cast<std::size_t> (slotIndex)] = true;
+    auto& f = ctx.focusParam[static_cast<std::size_t> (slotIndex)];
+    if (f != 0)
+        return;
+    switch (slots::slotAt (slotIndex).typeIndex)
+    {
+        case 1: f = std::clamp (ctx.eqSelectedBand[static_cast<std::size_t> (slotIndex)], 0, 5) * 3; break;
+        case 6: f = 2; break;
+        default: break;
+    }
+}
+
+void ModuleInspector::buildControls()
+{
+    for (auto& k : rings)
         removeChildComponent (k.get());
-    knobs.clear();
-    knobParams.clear();
-    dividerXs.clear();
+    rings.clear();
+    ringParams.clear();
+    for (auto* acc : { static_cast<juce::Component*> (&bandShapes), static_cast<juce::Component*> (&topologyPill),
+                       static_cast<juce::Component*> (&characterPill), static_cast<juce::Component*> (&delayModePill),
+                       static_cast<juce::Component*> (&syncPill) })
+        acc->setVisible (false);
 
     const int s = shownSlot;
     if (s < 0)
     {
-        bandSelector.setVisible (false);
+        builtBand = -1;
         return;
     }
     const int type = slots::slotAt (s).typeIndex;
+    builtBand = type == 1 ? ctx.eqSelectedBand[static_cast<std::size_t> (s)] : -1;
+    for (auto* acc : accessoriesFor (type))
+        acc->setVisible (true);
+
     const auto& typeSpec = protocol::effectTypes[static_cast<std::size_t> (type)];
-    std::vector<RailItem> items;
-    juce::Colour colour = identityFor (type).colour;
-
-    if (type == 1)
+    for (const auto& item : ringsFor (type))
     {
-        const int band = ctx.eqSelectedBand[static_cast<std::size_t> (s)];
-        railBand = band;
-        bandSelector.setSelected (band);
-        bandSelector.setVisible (true);
-        items = { { band * 3 + 1, "Freq" }, { band * 3, "Gain" }, { band * 3 + 2, "Q" } };
-        colour = eqBandColour (band);
-    }
-    else
-    {
-        bandSelector.setVisible (false);
-        items = railSpecFor (type);
-    }
-
-    for (const auto& item : items)
-    {
-        if (item.divider)
-        {
-            knobParams.push_back (-1);
-            knobs.push_back (nullptr);
-            continue;
-        }
-        auto knob = std::make_unique<TactileKnob>();
-        KnobBinding b;
-        b.spec = &protocol::parameters[typeSpec.firstParameter + static_cast<std::size_t> (item.param)];
-        b.label = item.label;
-        b.colour = colour;
-        knob->setBinding (b);
+        auto knob = std::make_unique<RingKnob>();
+        knob->bind (&protocol::parameters[typeSpec.firstParameter + static_cast<std::size_t> (item.param)], item.label, item.size);
         knob->setOverlay (&ctx.overlay);
         const int p = item.param;
+        knob->onTouched = [this, p]
+        {
+            if (shownSlot < 0)
+                return;
+            auto& f = ctx.focusParam[static_cast<std::size_t> (shownSlot)];
+            if (f != p)
+            {
+                f = p;
+                ctx.notifyLocalChange();
+            }
+        };
         knob->onGestureBegin = [this] { ctx.beginParamGesture(); };
         knob->onValueChange = [this, p] (float v)
         {
@@ -314,73 +256,148 @@ void ModuleInspector::buildRail()
                 ctx.setParam (shownSlot, p, v);
         };
         knob->onGestureEnd = [this] { ctx.endParamGesture(); };
+        if (type == 5 && p == 0)
+        {
+            knob->setDragSnapper ([this] (float v)
+            {
+                if (shownSlot >= 0 && ctx.delaySync[static_cast<std::size_t> (shownSlot)])
+                    return DelayView::snapToDivision (v, ctx.processor.getHostBpm());
+                return v;
+            });
+            knob->setValueFormatter ([this] (float v)
+            {
+                if (shownSlot >= 0 && ctx.delaySync[static_cast<std::size_t> (shownSlot)])
+                    return DelayView::divisionLabel (v, ctx.processor.getHostBpm());
+                return format::ms (v);
+            });
+        }
         addAndMakeVisible (*knob);
-        knobParams.push_back (p);
-        knobs.push_back (std::move (knob));
+        ringParams.push_back (p);
+        rings.push_back (std::move (knob));
     }
-    layoutRail();
-    updateKnobs();
+    layoutControls();
+    updateControls();
 }
 
-void ModuleInspector::layoutRail()
+void ModuleInspector::layoutControls()
 {
-    dividerXs.clear();
-    const auto rail = railArea().toFloat();
-    float x = rail.getX();
-    if (bandSelector.isVisible())
+    const auto row = rowBounds().toFloat();
+    const float cy = row.getY() + 40.0f;
+    float x = kGutter;
+    const float right = static_cast<float> (getWidth()) - kGutter;
+    if (viewType >= 0)
     {
-        bandSelector.setBounds (juce::Rectangle<float> (x, rail.getY() + 8.0f, 286.0f, 64.0f).toNearestInt());
-        x += 286.0f + kDividerPad;
-        dividerXs.push_back (x);
-        x += kDividerPad;
+        bool any = false;
+        for (auto* acc : accessoriesFor (viewType))
+        {
+            float w = 0.0f;
+            if (auto* shapes = dynamic_cast<EqBandShapes*> (acc))
+                w = shapes->idealWidth();
+            else if (auto* pill = dynamic_cast<PillSegments*> (acc))
+                w = pill->idealWidth() + 8.0f;
+            acc->setBounds (juce::Rectangle<float> (x, cy - 16.0f, w, 32.0f).toNearestInt());
+            x += w + kAccessoryGap;
+            any = true;
+        }
+        if (any)
+            x += kGroupGap - kAccessoryGap;
     }
-    const int count = static_cast<int> (knobs.size());
-    for (int i = 0; i < count; ++i)
+
+    int fullCount = 0;
+    int compactCount = 0;
+    const auto items = ringsFor (viewType);
+    for (std::size_t i = 0; i < rings.size(); ++i)
     {
-        auto* knob = knobs[static_cast<std::size_t> (i)].get();
-        if (knob == nullptr)
+        if (i < items.size() && items[i].size == RingKnob::Size::compact)
+            ++compactCount;
+        else
+            ++fullCount;
+    }
+    const float available = right - x - static_cast<float> (compactCount) * kCompactColumn;
+    const float column = fullCount > 0 ? std::min (kFullColumn, available / static_cast<float> (fullCount)) : kFullColumn;
+    bool compactStarted = false;
+    for (std::size_t i = 0; i < rings.size(); ++i)
+    {
+        const bool compact = i < items.size() && items[i].size == RingKnob::Size::compact;
+        if (compact && ! compactStarted)
         {
-            x += kDividerPad * 0.5f;
-            dividerXs.push_back (x);
-            x += kDividerPad * 0.5f;
-            continue;
+            compactStarted = true;
+            x += 24.0f;
         }
-        const bool isMix = juce::String (knob->getSpec()->name) == "mix" && i == count - 1;
-        if (isMix)
-        {
-            const float mx = rail.getRight() - kColumn;
-            dividerXs.push_back (mx - kDividerPad * 0.5f);
-            knob->setBounds (juce::Rectangle<float> (mx, rail.getY(), kColumn, rail.getHeight()).toNearestInt());
-            continue;
-        }
-        knob->setBounds (juce::Rectangle<float> (x, rail.getY(), kColumn, rail.getHeight()).toNearestInt());
-        x += kColumn;
+        const float w = compact ? kCompactColumn : column;
+        const float h = compact ? 32.0f : 46.0f;
+        rings[i]->setBounds (juce::Rectangle<float> (x, cy - h * 0.5f, w - 8.0f, h).toNearestInt());
+        x += w;
     }
 }
 
-void ModuleInspector::updateKnobs()
+void ModuleInspector::updateControls()
 {
     const int s = shownSlot;
     if (s < 0)
         return;
-    const bool reduced = ctx.amountReduced();
     const bool lockedNow = ctx.editsLocked();
-    for (std::size_t i = 0; i < knobs.size(); ++i)
+    const int focus = ctx.focusParam[static_cast<std::size_t> (s)];
+    for (std::size_t i = 0; i < rings.size(); ++i)
     {
-        auto* knob = knobs[i].get();
-        if (knob == nullptr)
-            continue;
-        const int p = knobParams[i];
-        knob->setValues (ctx.paramValue (s, p), ctx.effectiveValue (s, p), ctx.suggestedValue (s, p),
-                         reduced && knob->getSpec()->morph != protocol::MorphCurve::None);
-        knob->setEditLocked (lockedNow);
+        const int p = ringParams[i];
+        auto& k = *rings[i];
+        k.setValue (ctx.paramValue (s, p));
+        k.setGhost (ctx.committedGhostValue (s, p));
+        k.setEditLocked (lockedNow);
+        k.setHot (focus == p);
     }
+    const float* params = ctx.slotParams (s);
+    if (params == nullptr)
+        return;
+    switch (viewType)
+    {
+        case 1:
+        {
+            std::array<float, 6> gains {};
+            for (int b = 0; b < 6; ++b)
+                gains[static_cast<std::size_t> (b)] = params[b * 3];
+            bandShapes.setState (std::clamp (ctx.eqSelectedBand[static_cast<std::size_t> (s)], 0, 5), gains);
+            break;
+        }
+        case 2:
+            topologyPill.setSelected (SaturationView::topologyIndex (params[1]));
+            topologyPill.setEnabled (! lockedNow);
+            break;
+        case 4:
+            characterPill.setSelected (ModulationView::characterIndex (params));
+            characterPill.setEnabled (! lockedNow);
+            break;
+        case 5:
+            delayModePill.setSelected (params[2] >= 0.5f ? 1 : 0);
+            syncPill.setSelected (ctx.delaySync[static_cast<std::size_t> (s)] ? 1 : 0);
+            delayModePill.setEnabled (! lockedNow);
+            syncPill.setEnabled (! lockedNow);
+            break;
+        default:
+            break;
+    }
+    if (view != nullptr)
+        view->setAlpha (ctx.isBypassed (s) ? 0.45f : 1.0f);
+    for (auto& k : rings)
+        k->setAlpha (ctx.isBypassed (s) ? 0.55f : 1.0f);
+}
+
+void ModuleInspector::applyModulationCharacter (int index)
+{
+    if (shownSlot < 0 || ctx.editsLocked())
+        return;
+    const auto preset = ModulationView::characterPreset (index);
+    ctx.beginParamGesture();
+    for (int p = 0; p < 4; ++p)
+        ctx.setParam (shownSlot, p, preset[static_cast<std::size_t> (p)]);
+    ctx.endParamGesture();
 }
 
 void ModuleInspector::uiStateChanged()
 {
     syncSlot();
-    updateKnobs();
+    updateControls();
     if (view != nullptr)
         view->refreshFromState();
 }
@@ -390,146 +407,59 @@ bool ModuleInspector::cancelActiveDrag()
     return view != nullptr && view->cancelActiveDrag();
 }
 
-void ModuleInspector::openHeaderMenu()
-{
-    const int s = currentSlot();
-    if (s < 0)
-        return;
-    const auto& items = ctx.state().audible.composition.items;
-    int pos = -1;
-    for (int i = 0; i < static_cast<int> (items.size()); ++i)
-        if (slots::slotIndex (items[static_cast<std::size_t> (i)]) == s)
-            pos = i;
-    const bool lockedNow = ctx.editsLocked();
-    const bool bypassed = ctx.isBypassed (s);
-    auto& proc = ctx.processor;
-    auto* c = &ctx;
-    std::vector<MenuItem> menu;
-    menu.push_back ({ "Reset to neutral", {}, [this] { resetKey.triggerClick(); }, ! lockedNow });
-    menu.push_back ({ bypassed ? "Enable module" : "Bypass module", "Space", [&proc, c, s] { proc.toggleSlotBypass (s); c->refresh(); }, true });
-    menu.push_back ({ juce::String::fromUTF8 ("Move left  \xe2\x86\x90"), juce::String::fromUTF8 ("\xe2\x8c\xa5\xe2\x86\x90"),
-                      [&proc, c, pos] { proc.moveSlot (pos, pos - 1); c->refresh(); }, ! lockedNow && pos > 0 });
-    menu.push_back ({ juce::String::fromUTF8 ("Move right  \xe2\x86\x92"), juce::String::fromUTF8 ("\xe2\x8c\xa5\xe2\x86\x92"),
-                      [&proc, c, pos] { proc.moveSlot (pos, pos + 1); c->refresh(); },
-                      ! lockedNow && pos >= 0 && pos < static_cast<int> (items.size()) - 1 });
-    if (ctx.state().previewActive && ctx.isInCommitted (s))
-        menu.push_back ({ "Revert to committed", {}, [&proc, c, s] { proc.revertSlotToCommitted (s); c->refresh(); }, true });
-    menu.back().separatorAfter = true;
-    menu.push_back ({ "Remove module", "Delete", [&proc, c, s] { proc.removeSlot (s); c->refresh(); }, ! lockedNow, false, false, colours::danger });
-    MenuPopover::open (ctx.overlay, menuKey, std::move (menu));
-}
-
 void ModuleInspector::resized()
 {
-    auto header = headerArea();
-    menuKey.setBounds (header.removeFromRight (32).withSizeKeepingCentre (32, 26));
-    header.removeFromRight (8);
-    resetKey.setBounds (header.removeFromRight (64).withSizeKeepingCentre (64, 26));
-    header.removeFromRight (12);
     if (view != nullptr)
-    {
-        view->setBounds (wellArea());
-        if (auto* acc = view->headerAccessory())
-        {
-            if (acc->getParentComponent() != this)
-                addAndMakeVisible (acc);
-            acc->setBounds (header.removeFromRight (132).withSizeKeepingCentre (132, 26));
-        }
-    }
+        view->setBounds (canvasBounds());
+    layoutControls();
 
-    const auto well = wellArea();
-    const int chipH = 30;
+    const auto canvas = canvasBounds();
     const int gap = 10;
-    int totalW = 0;
-    for (auto& chip : chips)
-        totalW += static_cast<int> (fonts::textWidth (fonts::ui (13.0f, fonts::Weight::medium), chip->getButtonText())) + 32 + gap;
-    totalW -= gap;
-    const int rowY = well.getCentreY() + 26;
-    int x = well.getCentreX() - totalW / 2;
-    for (auto& chip : chips)
+    int total = 0;
+    for (auto& chip : starters)
+        total += static_cast<int> (std::ceil (chip->idealWidth())) + gap;
+    total -= gap;
+    int x = canvas.getCentreX() - total / 2;
+    const int y = canvas.getCentreY() + 30;
+    for (auto& chip : starters)
     {
-        const int w = static_cast<int> (fonts::textWidth (fonts::ui (13.0f, fonts::Weight::medium), chip->getButtonText())) + 32;
-        chip->setBounds (x, rowY, w, chipH);
+        const int w = static_cast<int> (std::ceil (chip->idealWidth()));
+        chip->setBounds (x, y, w, 34);
         x += w + gap;
     }
-    layoutRail();
 }
 
 void ModuleInspector::paint (juce::Graphics& g)
 {
-    auto panel = getLocalBounds().toFloat();
-    g.setColour (colours::panel);
-    g.fillRoundedRectangle (panel, 12.0f);
-    g.setColour (colours::lineHair);
-    g.drawRoundedRectangle (panel.reduced (0.5f), 12.0f, hairline (g));
-
-    const int s = currentSlot();
-    const auto header = headerArea().toFloat();
-    if (s < 0)
-    {
-        const auto well = wellArea().toFloat();
-        drawWell (g, well, 8.0f);
-        juce::Path cable;
-        const float cy = well.getCentreY() - 26.0f;
-        cable.startNewSubPath (well.getX() + 120.0f, cy);
-        cable.cubicTo (well.getCentreX() - 160.0f, cy + 18.0f, well.getCentreX() + 160.0f, cy - 18.0f, well.getRight() - 120.0f, cy);
-        g.setColour (colours::cableIdle.withAlpha (0.6f));
-        g.strokePath (cable, juce::PathStrokeType (2.0f));
-        for (float x : { well.getX() + 120.0f, well.getRight() - 120.0f })
-        {
-            g.setColour (colours::well);
-            g.fillEllipse (juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ x, cy }));
-            g.setColour (colours::cableIdle);
-            g.drawEllipse (juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ x, cy }), 2.0f);
-        }
-        const bool removed = ctx.state().selectedSlot >= 0 && ! ctx.isInAudible (ctx.state().selectedSlot);
-        drawText (g, removed ? "This module is removed in the suggestion. Accept or cancel below."
-                             : "Describe a sound above, or add an effect. Start from one of these:",
-                  { well.getX(), well.getCentreY() - 4.0f, well.getWidth(), 22.0f },
-                  fonts::ui (13.0f), colours::textSecondary, juce::Justification::centred);
-        drawCaps (g, "Inspector", header, colours::textTertiary);
-        const auto rail = railArea().toFloat();
-        drawText (g, "Select a module card to edit it here.", rail, fonts::ui (12.0f), colours::textTertiary,
-                  juce::Justification::centred);
+    if (currentSlot() >= 0)
         return;
-    }
+    const auto& c = pal();
+    const auto canvas = canvasBounds().toFloat();
+    const float w = canvas.getWidth();
 
-    const int type = slots::slotAt (s).typeIndex;
-    auto h = header;
-    drawMonogram (g, type, h.removeFromLeft (28.0f).withSizeKeepingCentre (28.0f, 22.0f));
-    h.removeFromLeft (10.0f);
-    const auto name = ctx.slotDisplayName (s);
-    const auto nameFont = fonts::ui (14.0f, fonts::Weight::semibold);
-    const float nw = fonts::textWidth (nameFont, name);
-    drawText (g, name, h.removeFromLeft (nw + 8.0f), nameFont, colours::textPrimary);
-    h.removeFromLeft (2.0f);
-    const auto blurb = juce::String::fromUTF8 ("\xc2\xb7 ") + identityFor (type).blurb;
-    const float bw = fonts::textWidth (fonts::ui (12.0f), blurb);
-    drawText (g, blurb, h.removeFromLeft (bw + 4.0f), fonts::ui (12.0f), colours::textTertiary);
-
-    const auto diff = ctx.diffFor (s);
-    if (diff == SlotDiff::changed || diff == SlotDiff::added)
+    juce::Path wave;
+    const float mid = canvas.getCentreY() - 64.0f;
+    for (int i = 0; i <= 200; ++i)
     {
-        const juce::String badge = diff == SlotDiff::added ? "NEW" : juce::String::fromUTF8 ("\xce\x94 changed by suggestion");
-        const auto f = fonts::ui (11.0f, fonts::Weight::semibold);
-        auto b = juce::Rectangle<float> (fonts::textWidth (f, badge) + 16.0f, 20.0f)
-                     .withPosition (h.getX() + 16.0f, header.getCentreY() - 10.0f);
-        g.setColour (colours::lilac.withAlpha (0.18f));
-        g.fillRoundedRectangle (b, 10.0f);
-        drawText (g, badge, b, f, colours::lilac, juce::Justification::centred);
+        const float t = static_cast<float> (i) / 200.0f;
+        const float env = std::sin (t * juce::MathConstants<float>::pi);
+        const float y = mid + 10.0f * env * env * std::sin (t * 38.0f);
+        const float x = kGutter + (w - 2.0f * kGutter) * t;
+        if (i == 0)
+            wave.startNewSubPath (x, y);
+        else
+            wave.lineTo (x, y);
     }
-    if (ctx.isBypassed (s))
-    {
-        const auto f = fonts::ui (11.0f, fonts::Weight::semibold);
-        auto b = juce::Rectangle<float> (74.0f, 20.0f).withPosition (header.getRight() - 300.0f, header.getCentreY() - 10.0f);
-        g.setColour (colours::warn.withAlpha (0.14f));
-        g.fillRoundedRectangle (b, 10.0f);
-        drawText (g, "BYPASSED", b, f, colours::warn, juce::Justification::centred);
-    }
+    g.setColour (c.outlineVariant);
+    g.strokePath (wave, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    g.setColour (colours::lineHair);
-    const auto rail = railArea().toFloat();
-    for (const float x : dividerXs)
-        g.fillRect (juce::Rectangle<float> (snapToPixel (g, x), rail.getY() + 10.0f, hairline (g), rail.getHeight() - 20.0f));
+    const bool removed = ctx.state().selectedSlot >= 0 && ctx.state().previewActive && ! ctx.isInAudible (ctx.state().selectedSlot);
+    const juce::String title = removed ? "This effect is removed in the suggestion" : "Describe a sound to start";
+    const juce::String detail = removed ? "Accept to drop it, or cancel to keep your current chain."
+                                        : "Type a prompt above, or add an effect with the plus tile below.";
+    drawText (g, title, { 0.0f, canvas.getCentreY() - 34.0f, w, 30.0f }, fonts::ui (22.0f, fonts::Weight::medium), c.onSurface,
+              juce::Justification::centred);
+    drawText (g, detail, { 0.0f, canvas.getCentreY() - 2.0f, w, 20.0f }, fonts::ui (13.0f), c.onSurfaceVariant,
+              juce::Justification::centred);
 }
 }

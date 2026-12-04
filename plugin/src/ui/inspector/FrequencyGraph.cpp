@@ -127,12 +127,12 @@ void FrequencyGraph::liveTick (double dtSeconds)
     preAnalyzer.process (sampleRate(), dtSeconds);
     postAnalyzer.process (sampleRate(), dtSeconds);
     if (preAnalyzer.hasData() || postAnalyzer.hasData())
-        repaint (plotArea().toNearestInt());
+        repaint();
 }
 
 juce::Rectangle<float> FrequencyGraph::plotArea() const noexcept
 {
-    return fullArea().reduced (1.0f).withTrimmedLeft (34.0f).withTrimmedBottom (18.0f).withTrimmedTop (8.0f).withTrimmedRight (10.0f);
+    return canvas();
 }
 
 float FrequencyGraph::xForHz (double hz) const noexcept
@@ -144,7 +144,7 @@ float FrequencyGraph::xForHz (double hz) const noexcept
 double FrequencyGraph::hzForX (float x) const noexcept
 {
     const auto a = plotArea();
-    return logDenorm (std::clamp ((x - a.getX()) / a.getWidth(), 0.0f, 1.0f), kMinHz, kMaxHz);
+    return logDenorm (std::clamp ((x - a.getX()) / std::max (1.0f, a.getWidth()), 0.0f, 1.0f), kMinHz, kMaxHz);
 }
 
 float FrequencyGraph::yForDb (double db) const noexcept
@@ -157,7 +157,7 @@ float FrequencyGraph::yForDb (double db) const noexcept
 double FrequencyGraph::dbForY (float y) const noexcept
 {
     const auto a = plotArea();
-    const double t = (a.getBottom() - y) / a.getHeight();
+    const double t = (a.getBottom() - y) / std::max (1.0f, a.getHeight());
     return dbMin + t * (dbMax - dbMin);
 }
 
@@ -167,115 +167,77 @@ void FrequencyGraph::setDbRange (double minDb, double maxDb) noexcept
     dbMax = maxDb;
 }
 
-void FrequencyGraph::paintGrid (juce::Graphics& g, double dbStep) const
+void FrequencyGraph::paintBackdrop (juce::Graphics& g) const
 {
-    const auto area = fullArea();
-    drawWell (g, area, 8.0f);
     const auto a = plotArea();
-    const float hl = hairline (g);
+    paintSpectrum (g);
 
-    for (double decade = 10.0; decade <= 10000.0; decade *= 10.0)
-    {
-        for (int m = 1; m <= 9; ++m)
-        {
-            const double f = decade * m;
-            if (f < kMinHz || f > kMaxHz)
-                continue;
-            const bool major = m == 1;
-            g.setColour (major ? colours::gridMajor : colours::gridMinor);
-            g.fillRect (juce::Rectangle<float> (snapToPixel (g, xForHz (f)) - hl * 0.5f, a.getY(), hl, a.getHeight()));
-        }
-    }
+    for (const double f : { 100.0, 1000.0, 10000.0 })
+        drawGridV (g, xForHz (f), a.getY(), a.getBottom());
+    for (const double db : { 6.0, -6.0 })
+        if (db > dbMin && db < dbMax)
+            drawGridH (g, yForDb (db), a.getX(), a.getRight());
+    drawGridH (g, yForDb (0.0), a.getX(), a.getRight(), true);
 
-    for (double db = std::ceil (dbMin / dbStep) * dbStep; db <= dbMax + 1.0e-6; db += dbStep)
-    {
-        const bool zero = std::abs (db) < 1.0e-6;
-        g.setColour (zero ? colours::gridMajor.brighter (0.3f) : colours::gridMinor);
-        g.fillRect (juce::Rectangle<float> (a.getX(), snapToPixel (g, yForDb (db)) - hl * 0.5f, a.getWidth(), zero ? hl * 2.0f : hl));
-        juce::String label = zero ? "0" : (db > 0.0 ? "+" : juce::String::fromUTF8 ("\xe2\x88\x92")) + juce::String (static_cast<int> (std::abs (db)));
-        drawAxisLabel (g, label, { area.getX() + 2.0f, yForDb (db) - 7.0f, 28.0f, 14.0f }, juce::Justification::centredRight);
-    }
-
-    const std::array<std::pair<double, const char*>, 10> labels {{
-        { 20.0, "20" }, { 50.0, "50" }, { 100.0, "100" }, { 200.0, "200" }, { 500.0, "500" },
-        { 1000.0, "1k" }, { 2000.0, "2k" }, { 5000.0, "5k" }, { 10000.0, "10k" }, { 20000.0, "20k" },
-    }};
+    const std::array<std::pair<double, const char*>, 3> labels {{ { 100.0, "100" }, { 1000.0, "1k" }, { 10000.0, "10k" } }};
     for (const auto& [f, text] : labels)
-    {
-        const float x = xForHz (f);
-        auto r = juce::Rectangle<float> (x - 16.0f, a.getBottom() + 2.0f, 32.0f, 14.0f);
-        if (f <= 20.0)
-            r.setX (x - 2.0f);
-        else if (f >= 20000.0)
-            r.setX (x - 30.0f);
-        drawAxisLabel (g, text, r, f <= 20.0 ? juce::Justification::centredLeft
-                                              : (f >= 20000.0 ? juce::Justification::centredRight : juce::Justification::centred));
-    }
+        drawTick (g, text, { xForHz (f) + 6.0f, a.getBottom() - 22.0f, 40.0f, 14.0f });
+
+    const float labelX = a.getRight() - kGutter - 28.0f;
+    drawTick (g, "+6", { labelX, yForDb (6.0) - 17.0f, 28.0f, 14.0f }, juce::Justification::centredRight);
+    drawTick (g, format::minus() + "6", { labelX, yForDb (-6.0) - 17.0f, 28.0f, 14.0f }, juce::Justification::centredRight);
 }
 
 void FrequencyGraph::paintSpectrum (juce::Graphics& g) const
 {
-    if (ctx.spectrumMode == SpectrumMode::off)
+    if (ctx.spectrumMode == SpectrumMode::off || ! postAnalyzer.hasData())
         return;
     const auto a = plotArea();
-    constexpr double kFloorDb = -96.0;
-    constexpr double kTopDb = 0.0;
+    constexpr double kFloorDb = -90.0;
+    constexpr double kTopDb = -12.0;
     auto yFor = [&] (float db)
     {
         const double t = (static_cast<double> (db) - kFloorDb) / (kTopDb - kFloorDb);
-        return a.getBottom() - a.getHeight() * static_cast<float> (std::clamp (t, 0.0, 1.0));
+        return a.getBottom() - a.getHeight() * 0.62f * static_cast<float> (std::clamp (t, 0.0, 1.0));
     };
 
-    auto build = [&] (const SpectrumAnalyzer& an, bool closed)
+    juce::Path p, topEdge;
+    const auto& lv = postAnalyzer.levelsDb();
+    juce::Point<float> prev;
+    for (int i = 0; i < SpectrumAnalyzer::kPoints; ++i)
     {
-        juce::Path p;
-        const auto& lv = an.levelsDb();
-        juce::Point<float> prev;
-        for (int i = 0; i < SpectrumAnalyzer::kPoints; ++i)
+        const juce::Point<float> pt { xForHz (SpectrumAnalyzer::pointFrequency (i)), yFor (lv[static_cast<std::size_t> (i)]) };
+        if (i == 0)
         {
-            const juce::Point<float> pt { xForHz (SpectrumAnalyzer::pointFrequency (i)), yFor (lv[static_cast<std::size_t> (i)]) };
-            if (i == 0)
-            {
-                if (closed)
-                {
-                    p.startNewSubPath (pt.x, a.getBottom());
-                    p.lineTo (pt);
-                }
-                else
-                {
-                    p.startNewSubPath (pt);
-                }
-            }
-            else
-            {
-                const auto mid = (prev + pt) * 0.5f;
-                p.quadraticTo (prev, mid);
-                if (i == SpectrumAnalyzer::kPoints - 1)
-                    p.lineTo (pt);
-            }
-            prev = pt;
+            p.startNewSubPath (a.getX(), a.getBottom());
+            p.lineTo (a.getX(), pt.y);
+            p.lineTo (pt);
+            topEdge.startNewSubPath (a.getX(), pt.y);
+            topEdge.lineTo (pt);
         }
-        if (closed)
+        else
         {
-            p.lineTo (a.getRight(), a.getBottom());
-            p.closeSubPath();
+            const auto mid = (prev + pt) * 0.5f;
+            p.quadraticTo (prev, mid);
+            topEdge.quadraticTo (prev, mid);
+            if (i == SpectrumAnalyzer::kPoints - 1)
+            {
+                p.lineTo (pt);
+                topEdge.lineTo (pt);
+            }
         }
-        return p;
-    };
+        prev = pt;
+    }
+    p.lineTo (a.getRight(), prev.y);
+    p.lineTo (a.getRight(), a.getBottom());
+    p.closeSubPath();
+    topEdge.lineTo (a.getRight(), prev.y);
 
-    g.saveState();
-    g.reduceClipRegion (a.toNearestInt());
-    if (ctx.spectrumMode == SpectrumMode::prePost && preAnalyzer.hasData())
-    {
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
-        g.fillPath (build (preAnalyzer, true));
-    }
-    if (postAnalyzer.hasData())
-    {
-        g.setColour (identity().withAlpha (0.55f));
-        g.strokePath (build (postAnalyzer, false), juce::PathStrokeType (1.0f));
-    }
-    g.restoreState();
+    const bool dark = currentThemeMode() == ThemeMode::Dark;
+    g.setColour (pal().onSurface.withAlpha (dark ? 0.055f : 0.075f));
+    g.fillPath (p);
+    g.setColour (pal().onSurfaceVariant.withAlpha (dark ? 0.24f : 0.28f));
+    g.strokePath (topEdge, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 juce::Path FrequencyGraph::buildCurve (const std::function<double (double)>& magnitudeDb, int points) const
@@ -286,7 +248,7 @@ juce::Path FrequencyGraph::buildCurve (const std::function<double (double)>& mag
     {
         const double t = static_cast<double> (i) / static_cast<double> (points - 1);
         const double f = logDenorm (t, kMinHz, kMaxHz);
-        const double db = std::clamp (magnitudeDb (f), dbMin - 6.0, dbMax + 6.0);
+        const double db = std::clamp (magnitudeDb (f), dbMin - 4.0, dbMax + 4.0);
         const float x = a.getX() + a.getWidth() * static_cast<float> (t);
         const float y = yForDb (db);
         if (i == 0)
@@ -303,6 +265,33 @@ juce::Path FrequencyGraph::closeToBaseline (const juce::Path& curve, float basel
     const auto b = curve.getBounds();
     p.lineTo (b.getRight(), baselineY);
     p.lineTo (b.getX(), baselineY);
+    p.closeSubPath();
+    return p;
+}
+
+juce::Path FrequencyGraph::regionBetween (const std::function<double (double)>& upper, const std::function<double (double)>& lower,
+                                          double fromHz, double toHz, int points) const
+{
+    juce::Path p;
+    const double lo = std::clamp (fromHz, kMinHz, kMaxHz);
+    const double hi = std::clamp (toHz, lo, kMaxHz);
+    std::vector<juce::Point<float>> back;
+    back.reserve (static_cast<std::size_t> (points));
+    for (int i = 0; i < points; ++i)
+    {
+        const double t = static_cast<double> (i) / static_cast<double> (points - 1);
+        const double f = logDenorm (t, lo, hi);
+        const float x = xForHz (f);
+        const float yu = yForDb (std::clamp (upper (f), dbMin - 4.0, dbMax + 4.0));
+        const float yl = yForDb (std::clamp (lower (f), dbMin - 4.0, dbMax + 4.0));
+        if (i == 0)
+            p.startNewSubPath (x, yu);
+        else
+            p.lineTo (x, yu);
+        back.push_back ({ x, yl });
+    }
+    for (auto it = back.rbegin(); it != back.rend(); ++it)
+        p.lineTo (*it);
     p.closeSubPath();
     return p;
 }

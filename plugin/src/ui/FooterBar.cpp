@@ -6,174 +6,250 @@ namespace semantifx::ui
 {
 namespace
 {
-float meterNorm (float db) noexcept
+constexpr float kRowY = 21.0f;
+
+class MicConfirmSheet final : public juce::Component
 {
-    if (db >= -24.0f)
-        return std::clamp (0.4f + 0.6f * (db + 24.0f) / 30.0f, 0.4f, 1.0f);
-    return std::clamp (0.4f * (db + 60.0f) / 36.0f, 0.0f, 0.4f);
+public:
+    MicConfirmSheet (PopoverOverlay& o, std::function<void()> confirm)
+        : overlay (o), onConfirm (std::move (confirm))
+    {
+        cancel.onClick = [this] { overlay.dismiss(); };
+        accept.onClick = [this]
+        {
+            auto cb = onConfirm;
+            overlay.dismiss();
+            if (cb)
+                cb();
+        };
+        addAndMakeVisible (cancel);
+        addAndMakeVisible (accept);
+        setWantsKeyboardFocus (true);
+        setSize (360, 140);
+    }
+
+    void parentHierarchyChanged() override
+    {
+        if (isShowing())
+            cancel.grabKeyboardFocus();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& c = pal();
+        drawGlyph (g, glyphs::mic(), { 0.0f, 3.0f, 20.0f, 20.0f }, c.primary, 1.5f);
+        drawText (g, "Turn on live input?", { 30.0f, 2.0f, static_cast<float> (getWidth()) - 30.0f, 22.0f },
+                  fonts::ui (15.0f, fonts::Weight::semibold), c.onSurface);
+        g.setFont (fonts::ui (13.0f));
+        g.setColour (c.onSurfaceVariant);
+        g.drawFittedText ("Live input can feed back through your speakers. Use headphones. The loop stops while input is on.",
+                          juce::Rectangle<int> (0, 34, getWidth(), 54), juce::Justification::topLeft, 3, 1.0f);
+    }
+
+    void resized() override
+    {
+        const int w = static_cast<int> (accept.idealWidth());
+        accept.setBounds (getWidth() - w, getHeight() - 34, w, 34);
+        const int cw = static_cast<int> (cancel.idealWidth());
+        cancel.setBounds (accept.getX() - 8 - cw, getHeight() - 34, cw, 34);
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::escapeKey)
+        {
+            overlay.dismiss();
+            return true;
+        }
+        return false;
+    }
+
+private:
+    PopoverOverlay& overlay;
+    std::function<void()> onConfirm;
+    TextPill cancel { "Cancel", TextPill::Style::outline };
+    TextPill accept { "Turn on input", TextPill::Style::primary };
+};
 }
 
-juce::String dbText (float db)
+WaveformScrubber::WaveformScrubber (UiContext& context) : ctx (context)
 {
-    if (db <= -119.0f)
-        return juce::String::fromUTF8 ("\xe2\x88\x92\xe2\x88\x9e");
-    return format::db (db, false, 1);
+    setRepaintsOnMouseActivity (true);
 }
 
-juce::String sentenceCase (const std::string& s)
+void WaveformScrubber::update (bool force)
 {
-    auto t = juce::String (s).replaceCharacter ('_', ' ').trim();
-    if (t.isEmpty())
-        return t;
-    return t.substring (0, 1).toUpperCase() + t.substring (1);
-}
-}
-
-IoMeters::IoMeters (UiContext& context) : ctx (context)
-{
-    setTooltip ("Input and output level. Click to reset clip lights.");
-}
-
-void IoMeters::update()
-{
-    meters = ctx.processor.getAudioTelemetry().getMeters();
-    const auto in = std::max (meters.inputRmsDb[0], meters.inputRmsDb[1]);
-    const auto inPk = std::max (meters.inputPeakHoldDb[0], meters.inputPeakHoldDb[1]);
-    const auto out = std::max (meters.outputRmsDb[0], meters.outputRmsDb[1]);
-    const auto outPk = std::max (meters.outputPeakHoldDb[0], meters.outputPeakHoldDb[1]);
-    const auto sep = juce::String::fromUTF8 (" \xc2\xb7 ");
-    setTooltip ("IN " + dbText (in) + " / " + dbText (inPk) + " pk" + sep + "OUT " + dbText (out) + " / " + dbText (outPk) + " pk" + sep
-                + dbText (meters.shortTermLoudnessDb) + " LUFS-S" + "\nClick to reset clip lights.");
+    if (ctx.state().request.active && ! force)
+        return;
+    ctx.processor.getCaptureBuffer().readWaveformSummary (summary);
     repaint();
 }
 
-void IoMeters::paint (juce::Graphics& g)
+void WaveformScrubber::paint (juce::Graphics& g)
 {
+    const auto& c = pal();
     const auto r = getLocalBounds().toFloat();
-    const float labelW = 38.0f;
-    const float barX = r.getX() + labelW;
-    const float barW = r.getWidth() - labelW - 4.0f;
+    const float mid = r.getCentreY();
+    const float half = r.getHeight() * 0.5f - 1.0f;
 
-    auto row = [&] (const char* label, float y, const std::array<float, 2>& rms, const std::array<float, 2>& pk,
-                    const std::array<bool, 2>& clip)
+    if (message.isNotEmpty() && ctx.clock.now() < messageUntil)
     {
-        drawCaps (g, label, { r.getX(), y - 2.0f, labelW - 4.0f, 16.0f }, colours::textTertiary);
-        g.setColour (colours::well);
-        g.fillRoundedRectangle (juce::Rectangle<float> (barX - 2.0f, y - 2.0f, barW + 4.0f, 16.0f), 3.0f);
-        for (std::size_t ch = 0; ch < 2; ++ch)
-        {
-            const float by = y + static_cast<float> (ch) * 7.0f;
-            const auto track = juce::Rectangle<float> (barX, by, barW, 5.0f);
-            g.setColour (colours::gridMinor);
-            g.fillRect (track);
-            const float lv = meterNorm (rms[ch]);
-            const float split0 = meterNorm (-18.0f);
-            const float split1 = meterNorm (-6.0f);
-            auto seg = [&] (float a, float b, juce::Colour c)
-            {
-                const float x0 = barX + barW * a;
-                const float x1 = barX + barW * std::min (b, lv);
-                if (x1 > x0)
-                {
-                    g.setColour (c);
-                    g.fillRect (juce::Rectangle<float> (x0, by, x1 - x0, 5.0f));
-                }
-            };
-            seg (0.0f, split0, colours::ok.withAlpha (0.85f));
-            seg (split0, split1, colours::meterMid);
-            seg (split1, 1.0f, colours::warn);
-            if (pk[ch] > -119.0f)
-            {
-                const float px = barX + barW * meterNorm (pk[ch]);
-                g.setColour (pk[ch] > -0.1f ? colours::danger : colours::textPrimary);
-                g.fillRect (juce::Rectangle<float> (std::min (px, barX + barW - 2.0f), by, 2.0f, 5.0f));
-            }
-            g.setColour (clip[ch] ? colours::danger : colours::lineHair);
-            g.fillRect (juce::Rectangle<float> (barX + barW + 1.0f, by, 3.0f, 5.0f));
-        }
-    };
+        drawText (g, message, r, fonts::ui (12.0f), c.danger, juce::Justification::centredLeft);
+        return;
+    }
 
-    row ("IN", r.getY() + 6.0f, meters.inputRmsDb, meters.inputPeakHoldDb, meters.inputClipped);
-    row ("OUT", r.getY() + 24.0f, meters.outputRmsDb, meters.outputPeakHoldDb, meters.outputClipped);
+    const std::size_t total = CaptureBuffer::kWaveformBuckets;
+    const std::size_t valid = std::min (summary.validBuckets, total);
+    const bool hasAudio = ctx.hasCaptureAudio() && valid > 0;
+    const float hl = hairline (g);
+    if (! hasAudio)
+    {
+        drawHLine (g, mid, r.getX(), r.getRight(), c.outlineVariant);
+        const juce::String waiting = ctx.state().standalone ? "Press play or turn on input" : "Play something in your session";
+        const auto font = fonts::ui (11.5f);
+        const float tw = fonts::textWidth (font, waiting) + 16.0f;
+        const auto label = juce::Rectangle<float> (tw, r.getHeight()).withCentre (r.getCentre());
+        g.setColour (c.surface);
+        g.fillRect (label);
+        drawText (g, waiting, label, font, c.outline, juce::Justification::centred);
+        return;
+    }
+
+    const int columns = std::max (1, static_cast<int> (r.getWidth() / 2.0f));
+    const float colW = r.getWidth() / static_cast<float> (columns);
+    float position = -1.0f;
+    auto& player = ctx.processor.getAuditionPlayer();
+    if (scrubPosition >= 0.0f)
+        position = scrubPosition;
+    else if (ctx.state().standalone && player.isPlaying() && ! player.isLiveMicEnabled())
+        position = player.getLoopPositionNormalized();
+
+    for (int col = 0; col < columns; ++col)
+    {
+        const std::size_t b0 = static_cast<std::size_t> (static_cast<double> (col) / columns * static_cast<double> (valid));
+        const std::size_t b1 = std::max (b0 + 1, static_cast<std::size_t> (static_cast<double> (col + 1) / columns * static_cast<double> (valid)));
+        float peak = 0.0f;
+        for (std::size_t b = b0; b < std::min (b1, valid); ++b)
+            peak = std::max ({ peak, std::abs (summary.minPeak[b]), std::abs (summary.maxPeak[b]) });
+        const float x = r.getX() + (static_cast<float> (col) + 0.5f) * colW;
+        const float h = std::max (hl, half * std::sqrt (std::clamp (peak, 0.0f, 1.0f)));
+        const bool played = position >= 0.0f && (static_cast<float> (col) + 0.5f) / static_cast<float> (columns) <= position;
+        const bool dim = b0 > summary.lastActiveBucket;
+        auto colour = played ? c.onSurface : c.onSurfaceVariant.withAlpha (0.55f);
+        if (dim)
+            colour = colour.withMultipliedAlpha (0.4f);
+        g.setColour (colour);
+        g.fillRect (juce::Rectangle<float> (snapToPixel (g, x) - 0.5f * hl, mid - h, hl, 2.0f * h));
+    }
+
+    if (position >= 0.0f)
+    {
+        const float x = r.getX() + r.getWidth() * position;
+        g.setColour (c.primary);
+        g.fillRoundedRectangle (juce::Rectangle<float> (x - 1.0f, r.getY(), 2.0f, r.getHeight()), 1.0f);
+    }
+
+    if (summary.pinned)
+    {
+        g.setColour (c.tertiary);
+        g.fillEllipse (juce::Rectangle<float> (4.0f, 4.0f).withCentre ({ r.getRight() - 2.0f, r.getY() + 2.0f }));
+    }
 }
 
-void IoMeters::mouseUp (const juce::MouseEvent&)
+void WaveformScrubber::seekTo (float x)
 {
-    ctx.processor.getAudioTelemetry().clearClips();
-    update();
+    const float t = std::clamp (x / std::max (1.0f, static_cast<float> (getWidth())), 0.0f, 1.0f);
+    scrubPosition = t;
+    ctx.processor.getAuditionPlayer().seekNormalized (t);
+    repaint();
 }
 
-LimiterKey::LimiterKey (UiContext& context) : juce::Button ("True-peak limiter"), ctx (context)
+void WaveformScrubber::mouseDown (const juce::MouseEvent& e)
+{
+    if (ctx.state().standalone)
+        seekTo (e.position.x);
+}
+
+void WaveformScrubber::mouseDrag (const juce::MouseEvent& e)
+{
+    if (ctx.state().standalone)
+        seekTo (e.position.x);
+}
+
+void WaveformScrubber::mouseUp (const juce::MouseEvent&)
+{
+    scrubPosition = -1.0f;
+    repaint();
+}
+
+LimiterPill::LimiterPill (UiContext& context)
+    : juce::Button ("Limiter"), ctx (context)
 {
     setWantsKeyboardFocus (true);
-    setTooltip ("True-peak limiter. Right-click or hold to set the ceiling.");
+    setMouseClickGrabsKeyboardFocus (false);
+    setTooltip ("True-peak limiter. Click to turn on or off, right-click for ceiling.");
+    onClick = [this]
+    {
+        ctx.processor.setLimiterEnabled (! ctx.state().limiterEnabled);
+        ctx.refresh (true);
+    };
 }
 
-void LimiterKey::paintButton (juce::Graphics& g, bool highlighted, bool down)
+void LimiterPill::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
-    const auto& s = ctx.state();
-    const bool on = s.limiterEnabled;
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
-    drawRaised (g, r, 6.0f, on ? colours::raisedActive : (highlighted ? colours::raisedHover : colours::raised), down);
-    const auto fg = on ? colours::lilac : (highlighted ? colours::textPrimary : colours::textSecondary);
-    drawText (g, "TP", { r.getX(), r.getY() + 3.0f, r.getWidth(), 14.0f }, fonts::ui (12.0f, fonts::Weight::semibold), fg,
-              juce::Justification::centred);
-    drawText (g, juce::String (s.limiterCeilingDb, 1).replace ("-", juce::String::fromUTF8 ("\xe2\x88\x92")),
-              { r.getX(), r.getY() + 15.0f, r.getWidth(), 12.0f }, fonts::mono (11.0f), on ? fg : colours::textTertiary,
-              juce::Justification::centred);
+    const auto& c = pal();
+    const auto r = getLocalBounds().toFloat();
+    const bool on = ctx.state().limiterEnabled;
+    const float rad = r.getHeight() * 0.5f;
     if (on)
     {
-        g.setColour (colours::lilac);
-        const auto line = juce::Rectangle<float> (r.getCentreX() - 9.0f, r.getBottom() - 3.0f, 18.0f, 2.0f);
-        g.fillRoundedRectangle (line, 1.0f);
-        const float gr = std::clamp (std::abs (ctx.processor.getLimiterGainReductionDb()), 0.0f, 6.0f);
-        if (gr > 0.05f)
-        {
-            g.setColour (colours::warn);
-            g.fillRect (juce::Rectangle<float> (r.getCentreX() - 2.0f, r.getBottom() - 1.0f, 4.0f, gr * 0.5f));
-        }
+        g.setColour (c.secondaryContainer);
+        g.fillRoundedRectangle (r, rad);
+    }
+    const auto fg = on ? c.onSecondaryContainer : c.onSurfaceVariant;
+    if (highlighted || down)
+    {
+        g.setColour (fg.withAlpha (down ? 0.12f : 0.08f));
+        g.fillRoundedRectangle (r, rad);
+    }
+    juce::String text = format::minus() + juce::String (std::abs (ctx.state().limiterCeilingDb), 1);
+    const auto font = fonts::ui (12.5f, fonts::Weight::medium);
+    const float iconW = 15.0f;
+    const float gap = 5.0f;
+    const float textW = fonts::textWidth (font, text);
+    const float totalW = iconW + gap + textW;
+    const float startX = r.getCentreX() - totalW * 0.5f;
+    drawGlyph (g, glyphs::ceiling(), juce::Rectangle<float> (startX, r.getCentreY() - iconW * 0.5f, iconW, iconW), fg, 1.4f);
+    drawText (g, text, { startX + iconW + gap, r.getY(), textW + 4.0f, r.getHeight() }, font, on ? fg : c.outline,
+              juce::Justification::centredLeft);
+    const float gr = std::clamp (std::abs (ctx.processor.getLimiterGainReductionDb()), 0.0f, 6.0f);
+    if (on && gr > 0.1f)
+    {
+        g.setColour (c.primary);
+        g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ r.getRight() - 6.0f, r.getY() + 6.0f }));
     }
     if (hasKeyboardFocus (false))
-        drawFocusRing (g, r, 6.0f);
+        drawFocusRing (g, r, rad);
 }
 
-void LimiterKey::mouseDown (const juce::MouseEvent& e)
+void LimiterPill::mouseDown (const juce::MouseEvent& e)
 {
-    pressStart = juce::Time::getMillisecondCounterHiRes();
-    menuOpenedByPress = false;
-    if (e.mods.isPopupMenu() || e.mods.isAltDown())
+    if (e.mods.isPopupMenu())
     {
-        menuOpenedByPress = true;
         openCeilingMenu();
         return;
     }
     juce::Button::mouseDown (e);
 }
 
-void LimiterKey::mouseUp (const juce::MouseEvent& e)
-{
-    if (menuOpenedByPress)
-    {
-        menuOpenedByPress = false;
-        return;
-    }
-    if (juce::Time::getMillisecondCounterHiRes() - pressStart > 500.0 && contains (e.getPosition()))
-    {
-        setState (juce::Button::buttonNormal);
-        openCeilingMenu();
-        return;
-    }
-    juce::Button::mouseUp (e);
-}
-
-void LimiterKey::openCeilingMenu()
+void LimiterPill::openCeilingMenu()
 {
     auto* c = &ctx;
     std::vector<MenuItem> items;
     for (const float ceiling : { -0.1f, -0.3f, -1.0f, -2.0f })
     {
         MenuItem item;
-        item.text = juce::String (ceiling, 1).replace ("-", juce::String::fromUTF8 ("\xe2\x88\x92")) + " dBTP ceiling";
+        item.text = format::minus() + juce::String (std::abs (ceiling), 1) + " dB ceiling";
         item.ticked = std::abs (ctx.state().limiterCeilingDb - ceiling) < 0.01f;
         item.action = [c, ceiling]
         {
@@ -196,47 +272,56 @@ void LimiterKey::openCeilingMenu()
 
 FooterBar::FooterBar (UiContext& context)
     : ctx (context),
-      meters (context),
-      limiterKey (context)
+      standalone (context.processor.isStandaloneMode()),
+      waveform (context),
+      limiter (context)
 {
-    undoKey.setGlyph (glyphs::undo());
-    undoKey.setStyle (RaisedKey::Style::ghost);
-    undoKey.setTooltip (juce::String::fromUTF8 ("Undo  \xe2\x8c\x98Z"));
-    undoKey.onClick = [this]
-    {
-        ctx.processor.undo();
-        ctx.refresh (true);
-    };
-    redoKey.setGlyph (glyphs::redo());
-    redoKey.setStyle (RaisedKey::Style::ghost);
-    redoKey.setTooltip (juce::String::fromUTF8 ("Redo  \xe2\x87\xa7\xe2\x8c\x98Z"));
-    redoKey.onClick = [this]
-    {
-        ctx.processor.redo();
-        ctx.refresh (true);
-    };
-    cancelKey.setStyle (RaisedKey::Style::neutral);
-    cancelKey.setTooltip ("Cancel  Esc");
-    cancelKey.onClick = [this] { ctx.cancelPreviewOrRequest(); };
-    acceptKey.setStyle (RaisedKey::Style::primary);
-    acceptKey.setButtonText (juce::String::fromUTF8 ("Accept \xe2\x86\xb5"));
-    acceptKey.setLabelFont (fonts::ui (13.0f, fonts::Weight::semibold));
-    acceptKey.setTooltip ("Keep this suggestion. It becomes one undo step.");
-    acceptKey.onClick = [this] { ctx.acceptPreview(); };
-    limiterKey.onClick = [this]
-    {
-        ctx.processor.setLimiterEnabled (! ctx.state().limiterEnabled);
-        ctx.refresh (true);
-    };
+    setOpaque (false);
 
-    for (juce::Component* c : { static_cast<juce::Component*> (&undoKey), static_cast<juce::Component*> (&redoKey),
-                                static_cast<juce::Component*> (&cancelKey), static_cast<juce::Component*> (&acceptKey),
-                                static_cast<juce::Component*> (&meters), static_cast<juce::Component*> (&limiterKey) })
-        addAndMakeVisible (c);
+    sourcePill.setLeadingGlyph (glyphs::wave());
+    sourcePill.setTrailingGlyph (glyphs::chevronDown());
+    sourcePill.setFontSize (13.0f);
+    sourcePill.setTooltip ("Audition source");
+    sourcePill.onClick = [this] { openSourceMenu(); };
+
+    playButton.setGlyphSize (16.0f);
+    playButton.onClick = [this] { togglePlay(); };
+    micButton.onClick = [this] { toggleMic(); };
+
+    if (standalone)
+    {
+        addAndMakeVisible (sourcePill);
+        addAndMakeVisible (playButton);
+        addAndMakeVisible (micButton);
+        ctx.processor.ensureCaptureReadyForStandalone();
+    }
+    addAndMakeVisible (waveform);
+
+    pinButton.onClick = [this] { togglePin(); };
+    addAndMakeVisible (pinButton);
+    recaptureButton.onClick = [this] { recapture(); };
+    addAndMakeVisible (recaptureButton);
+
+    amount.setTitle ("Amount");
+    amount.onGestureBegin = [this] { ctx.processor.beginEditGesture(); };
+    amount.onValueChange = [this] (float v)
+    {
+        ctx.processor.setAmount (v, true);
+        ctx.refresh();
+        repaint();
+    };
+    amount.onGestureEnd = [this]
+    {
+        ctx.processor.endEditGesture();
+        ctx.refresh (true);
+    };
+    addAndMakeVisible (amount);
+    addAndMakeVisible (limiter);
 
     ctx.addListener (this);
     ctx.clock.add (this);
     syncControls();
+    waveform.update (true);
 }
 
 FooterBar::~FooterBar()
@@ -245,38 +330,100 @@ FooterBar::~FooterBar()
     ctx.removeListener (this);
 }
 
+juce::String FooterBar::sourceName() const
+{
+    auto& player = ctx.processor.getAuditionPlayer();
+    if (player.isLiveMicEnabled())
+        return "Live input";
+    const int idx = player.getSelectedLoopIndex();
+    if (idx == engine::AuditionPlayer::kUserLoopSlot)
+    {
+        auto name = juce::String (player.getCurrentLoopName());
+        if (name.length() > 16)
+            name = name.substring (0, 15) + juce::String::fromUTF8 ("\xe2\x80\xa6");
+        return name;
+    }
+    static const juce::StringArray names { "Guitar", "Drums", "Piano" };
+    return names[std::clamp (idx, 0, 2)];
+}
+
 void FooterBar::resized()
 {
-    undoKey.setBounds (572, 12, 28, 28);
-    redoKey.setBounds (602, 12, 28, 28);
-    meters.setBounds (834, 6, 168, 40);
-    limiterKey.setBounds (1012, 10, 42, 32);
-    syncControls();
+    const int w = getWidth();
+    const int g = static_cast<int> (kGutter);
+    const int cy = static_cast<int> (kRowY);
+    int x = g - 10;
+    if (standalone)
+    {
+        const int sw = static_cast<int> (std::ceil (sourcePill.idealWidth())) - 6;
+        sourcePill.setBounds (x, cy - 15, sw, 30);
+        x += sw + 12;
+        playButton.setBounds (x, cy - 15, 30, 30);
+        x += 30 + 8;
+    }
+    else
+    {
+        x = g;
+    }
+    waveform.setBounds (x, cy - 11, standalone ? 236 : 360, 22);
+    x = waveform.getRight() + 16;
+    pinButton.setBounds (x, cy - 15, 30, 30);
+    x += 32;
+    recaptureButton.setBounds (x, cy - 15, 30, 30);
+    x += 32;
+    if (standalone)
+        micButton.setBounds (x, cy - 15, 30, 30);
+
+    const int limW = 72;
+    limiter.setBounds (w - g - limW, cy - 15, limW, 30);
+    amountTextX = limiter.getX() - 20 - 38;
+    amount.setBounds (amountTextX - 14 - 140, cy - 11, 140, 22);
+}
+
+void FooterBar::paint (juce::Graphics& g)
+{
+    const auto& c = pal();
+    drawHLine (g, 0.0f, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
+    const float cy = kRowY;
+    const auto labelFont = fonts::ui (12.5f);
+    const float lw = fonts::textWidth (labelFont, "Amount");
+    drawText (g, "Amount", { static_cast<float> (amount.getX()) - lw - 10.0f, cy - 10.0f, lw + 4.0f, 20.0f }, labelFont,
+              c.onSurfaceVariant);
+    drawText (g, format::percent (ctx.amount()), { static_cast<float> (amountTextX), cy - 10.0f, 38.0f, 20.0f },
+              fonts::ui (12.5f, fonts::Weight::medium), c.onSurface, juce::Justification::centredRight);
 }
 
 void FooterBar::syncControls()
 {
-    const auto& s = ctx.state();
-    undoKey.setEnabled (s.canUndo && ! s.request.active);
-    redoKey.setEnabled (s.canRedo && ! s.request.active);
-    const bool busy = s.request.active;
-    const bool pending = s.previewActive || busy;
-    cancelKey.setVisible (pending);
-    acceptKey.setVisible (s.previewActive);
-    acceptKey.setEnabled (ctx.previewReady());
-    if (busy)
-        cancelKey.setBounds (748, 12, 72, 28);
-    else
-        cancelKey.setBounds (644, 12, 76, 28);
-    acceptKey.setBounds (busy ? 0 : 728, 12, 92, 28);
-    if (busy)
-        acceptKey.setVisible (false);
-    limiterKey.repaint();
+    const bool pinned = ctx.processor.getCaptureBuffer().isPinned();
+    pinButton.setActive (pinned);
+    pinButton.setTooltip (pinned ? (ctx.autoPinned ? "Pinned for Refine. Click to unpin." : "Unpin capture")
+                                 : "Pin this capture so new audio does not replace it");
+    amount.setValue (ctx.amount());
+    amount.setEditLocked (ctx.editsLocked());
+    limiter.repaint();
+    if (! standalone)
+        return;
+    auto& player = ctx.processor.getAuditionPlayer();
+    const bool playing = player.isPlaying();
+    playButton.setGlyph (playing ? glyphs::stop() : glyphs::play(), true);
+    playButton.setTooltip (playing ? "Stop loop" : "Play loop");
+    const bool mic = player.isLiveMicEnabled();
+    micButton.setGlyph (mic ? glyphs::mic() : glyphs::micOff());
+    micButton.setActive (mic);
+    micButton.setTooltip (mic ? "Turn off live input" : "Turn on live input. Off by default to avoid feedback.");
+    const auto name = sourceName();
+    if (name != sourcePill.getButtonText())
+    {
+        sourcePill.setButtonText (name);
+        resized();
+    }
 }
 
 void FooterBar::uiStateChanged()
 {
     syncControls();
+    waveform.update (true);
     repaint();
 }
 
@@ -284,224 +431,203 @@ void FooterBar::animationTick (double, bool liveFrame)
 {
     if (! liveFrame)
         return;
-    meters.update();
-    if (ctx.state().limiterEnabled)
-        limiterKey.repaint();
-    if (ctx.state().request.active)
-        repaint (640, 0, 110, getHeight());
+    waveform.update (false);
+    limiter.repaint();
+    if (ctx.processor.getCaptureBuffer().isPinned() != pinButton.isActive())
+        syncControls();
 }
 
-FooterBar::Chip FooterBar::statusChip() const
+void FooterBar::openSourceMenu()
 {
-    const auto& s = ctx.state();
-    switch (s.engineStatus)
+    juce::Component::SafePointer<FooterBar> self (this);
+    const int current = ctx.processor.getAuditionPlayer().getSelectedLoopIndex();
+    std::vector<MenuItem> items;
+    const juce::StringArray names { "Guitar", "Drums", "Piano" };
+    for (int i = 0; i < names.size(); ++i)
     {
-        case engine::EngineStatus::FallbackActive:
-            return { juce::String::fromUTF8 ("Server fallback \xe2\x86\x92 Local"), colours::warn,
-                     s.statusDetail.empty() ? juce::String ("The server did not answer, so the Local engine ran instead.")
-                                            : juce::String (s.statusDetail) };
-        case engine::EngineStatus::Error:
-            return { "Engine error", colours::danger, juce::String (s.lastError.empty() ? s.statusDetail : s.lastError) };
-        case engine::EngineStatus::Offline:
-            return { "Engine offline", colours::textTertiary,
-                     s.statusDetail.empty() ? juce::String ("Start the engine or pick another one in Engine settings.")
-                                            : juce::String (s.statusDetail) };
-        case engine::EngineStatus::Queued:
-            return { "Queued", colours::info, juce::String (s.statusDetail) };
-        case engine::EngineStatus::Ready:
-        case engine::EngineStatus::Loading:
-        case engine::EngineStatus::Connecting:
-            break;
-    }
-    if (! s.lastError.empty() && ! s.request.active && ! s.previewActive)
-        return { "Last request failed", colours::danger, juce::String (s.lastError) };
-    return {};
-}
-
-juce::String FooterBar::progressLabel() const
-{
-    const auto& r = ctx.state().request;
-    auto stage = sentenceCase (r.stage);
-    if (stage.isEmpty())
-        stage = r.hasPreview ? "Refining" : "Listening";
-    if (r.progressTotal > 0)
-        stage << " " << r.progressStep << "/" << r.progressTotal;
-    return stage;
-}
-
-void FooterBar::paintNote (juce::Graphics& g, juce::Rectangle<float> area)
-{
-    const auto& s = ctx.state();
-    juce::String note;
-    juce::String prefix;
-    bool provisional = false;
-    if (s.previewActive)
-    {
-        note = juce::String (s.meta.engineerNote);
-        provisional = ! s.meta.isFinal;
-    }
-    else if (ctx.lastAppliedNote.isNotEmpty() || ctx.lastAppliedPrompt.isNotEmpty())
-    {
-        prefix = juce::String::fromUTF8 ("Applied \xe2\x80\x9c") + ctx.lastAppliedPrompt + juce::String::fromUTF8 ("\xe2\x80\x9d");
-        note = ctx.lastAppliedNote;
-    }
-
-    if (note.isEmpty() && prefix.isEmpty())
-    {
-        if (s.request.active)
-            note = s.request.mode == "refine" ? "Refining the current chain from the pinned capture." : "Listening to the capture.";
-        else
+        MenuItem item;
+        item.text = names[i];
+        item.ticked = current == i;
+        item.action = [self, i]
         {
-            drawText (g, "Describe a sound above and press Return. Every change stays editable.", area, fonts::ui (13.0f),
-                      colours::textTertiary);
+            if (self != nullptr)
+                self->selectSource (i);
+        };
+        items.push_back (std::move (item));
+    }
+    if (lastUserFile.existsAsFile())
+    {
+        MenuItem user;
+        user.text = lastUserFile.getFileNameWithoutExtension();
+        user.ticked = current == engine::AuditionPlayer::kUserLoopSlot;
+        user.action = [self]
+        {
+            if (self != nullptr)
+                self->selectSource (engine::AuditionPlayer::kUserLoopSlot);
+        };
+        items.push_back (std::move (user));
+    }
+    items.back().separatorAfter = true;
+    MenuItem load;
+    load.text = juce::String::fromUTF8 ("Load audio file\xe2\x80\xa6");
+    load.action = [self]
+    {
+        if (self != nullptr)
+            self->chooseFile();
+    };
+    items.push_back (std::move (load));
+    MenuItem device;
+    device.text = juce::String::fromUTF8 ("Audio device\xe2\x80\xa6");
+    device.action = [self]
+    {
+        if (self != nullptr && self->onOpenAudioSettings)
+            self->onOpenAudioSettings();
+    };
+    items.push_back (std::move (device));
+    MenuPopover::open (ctx.overlay, sourcePill, std::move (items), PopoverOverlay::Placement::above);
+}
+
+void FooterBar::refreshCaptureFromLoop()
+{
+    auto& cap = ctx.processor.getCaptureBuffer();
+    if (cap.isPinned() || ctx.state().request.active)
+        return;
+    ctx.processor.clearCapture();
+    ctx.processor.ensureCaptureReadyForStandalone();
+}
+
+void FooterBar::selectSource (int index)
+{
+    auto& player = ctx.processor.getAuditionPlayer();
+    if (index < engine::AuditionPlayer::kBuiltinLoopCount)
+    {
+        player.selectBuiltinLoop (index);
+        refreshCaptureFromLoop();
+        syncControls();
+        ctx.refresh (true);
+        return;
+    }
+    if (lastUserFile.existsAsFile())
+        loadAudioFile (lastUserFile);
+}
+
+void FooterBar::chooseFile()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Load a loop", lastUserFile.existsAsFile() ? lastUserFile : juce::File(),
+                                                   "*.wav;*.aif;*.aiff;*.flac");
+    juce::Component::SafePointer<FooterBar> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe] (const juce::FileChooser& fc)
+                          {
+                              if (safe == nullptr)
+                                  return;
+                              const auto f = fc.getResult();
+                              if (f.existsAsFile())
+                                  safe->loadAudioFile (f);
+                          });
+}
+
+bool FooterBar::loadAudioFile (const juce::File& file)
+{
+    if (! standalone)
+        return false;
+    std::string error;
+    const bool ok = ctx.processor.getAuditionPlayer().loadUserFile (file, &error);
+    if (ok)
+    {
+        lastUserFile = file;
+        refreshCaptureFromLoop();
+    }
+    else
+    {
+        waveform.message = juce::String (error);
+        waveform.messageUntil = ctx.clock.now() + 4.0;
+    }
+    syncControls();
+    ctx.refresh (true);
+    waveform.update (true);
+    return ok;
+}
+
+void FooterBar::togglePlay()
+{
+    auto& player = ctx.processor.getAuditionPlayer();
+    if (! player.isPlaying() && player.isLiveMicEnabled())
+        player.setLiveMicEnabled (false);
+    player.togglePlaying();
+    syncControls();
+    ctx.refresh (true);
+}
+
+void FooterBar::toggleMic()
+{
+    auto& player = ctx.processor.getAuditionPlayer();
+    if (player.isLiveMicEnabled())
+    {
+        player.setLiveMicEnabled (false);
+        syncControls();
+        ctx.refresh (true);
+        return;
+    }
+    juce::Component::SafePointer<FooterBar> safe (this);
+    ctx.overlay.show (std::make_unique<MicConfirmSheet> (ctx.overlay,
+                                                         [safe]
+                                                         {
+                                                             if (safe != nullptr)
+                                                                 safe->confirmMic();
+                                                         }),
+                      boundsInOverlay (ctx.overlay, micButton), PopoverOverlay::Placement::centred, {}, true);
+}
+
+void FooterBar::confirmMic()
+{
+    auto& player = ctx.processor.getAuditionPlayer();
+    player.setPlaying (false);
+    player.setLiveMicEnabled (true);
+    if (! ctx.processor.getCaptureBuffer().isPinned())
+        ctx.processor.clearCapture();
+    syncControls();
+    ctx.refresh (true);
+}
+
+void FooterBar::togglePin()
+{
+    auto& cap = ctx.processor.getCaptureBuffer();
+    if (cap.isPinned())
+    {
+        if (ctx.autoPinned)
+        {
+            ctx.autoPinned = false;
+            syncControls();
             return;
         }
-        provisional = true;
+        ctx.processor.unpinCapture();
     }
-
-    drawGlyph (g, glyphs::pencil(), area.removeFromLeft (16.0f).withSizeKeepingCentre (14.0f, 14.0f),
-               provisional ? colours::textTertiary : colours::lilac, 1.5f);
-    area.removeFromLeft (8.0f);
-
-    if (s.previewActive && s.meta.qwenUsed && ! s.meta.qwenIntent.empty())
+    else
     {
-        auto intent = juce::String (s.meta.qwenIntent);
-        if (intent.length() > 48)
-            intent = intent.substring (0, 47) + juce::String::fromUTF8 ("\xe2\x80\xa6");
-        const auto f = fonts::ui (11.0f, fonts::Weight::semibold);
-        const float tw = fonts::textWidth (f, "INTENT " + intent) + 14.0f;
-        const auto chip = area.removeFromLeft (std::min (tw, area.getWidth() * 0.5f)).withSizeKeepingCentre (std::min (tw, area.getWidth() * 0.5f), 20.0f);
-        g.setColour (colours::info.withAlpha (0.14f));
-        g.fillRoundedRectangle (chip, 4.0f);
-        drawText (g, "INTENT", chip.withTrimmedLeft (7.0f), f, colours::info);
-        drawText (g, intent, chip.withTrimmedLeft (7.0f + fonts::textWidth (f, "INTENT ")), fonts::ui (11.0f), colours::textSecondary);
-        area.removeFromLeft (8.0f);
+        ctx.processor.pinCurrentCapture();
     }
-
-    const auto font = fonts::ui (13.0f);
-    const auto dot = juce::String::fromUTF8 ("\xc2\xb7");
-    const auto ellipsis = juce::String::fromUTF8 ("\xe2\x80\xa6");
-    struct Token
-    {
-        juce::String text;
-        juce::Colour colour;
-    };
-    std::vector<Token> tokens;
-    if (prefix.isNotEmpty())
-    {
-        tokens.push_back ({ prefix, colours::textPrimary });
-        if (note.isNotEmpty())
-            tokens.push_back ({ dot, colours::textPrimary });
-    }
-    juce::StringArray words;
-    words.addTokens (note, " ", "");
-    words.removeEmptyStrings();
-    for (const auto& w : words)
-    {
-        const bool numeric = w.containsAnyOf ("0123456789");
-        tokens.push_back ({ w, provisional ? colours::textTertiary : (numeric ? colours::textPrimary : colours::textSecondary) });
-    }
-
-    const float space = fonts::textWidth (font, " ");
-    float total = 0.0f;
-    for (std::size_t i = 0; i < tokens.size(); ++i)
-        total += fonts::textWidth (font, tokens[i].text) + (i > 0 ? space : 0.0f);
-
-    bool elided = false;
-    if (total > area.getWidth())
-    {
-        elided = true;
-        const float budget = area.getWidth() - fonts::textWidth (font, ellipsis) - space;
-        float used = 0.0f;
-        std::size_t keep = 0;
-        for (; keep < tokens.size(); ++keep)
-        {
-            const float w = fonts::textWidth (font, tokens[keep].text) + (keep > 0 ? space : 0.0f);
-            if (used + w > budget)
-                break;
-            used += w;
-        }
-        if (keep == 0 && ! tokens.empty())
-        {
-            auto t = tokens.front().text;
-            while (t.isNotEmpty() && fonts::textWidth (font, t) > budget)
-                t = t.dropLastCharacters (1);
-            tokens.front().text = t.trimEnd();
-            keep = 1;
-        }
-        tokens.resize (keep);
-        while (! tokens.empty() && (tokens.back().text == dot || tokens.back().text.trim().isEmpty()))
-            tokens.pop_back();
-    }
-
-    juce::AttributedString as;
-    as.setJustification (juce::Justification::centredLeft);
-    as.setWordWrap (juce::AttributedString::none);
-    for (std::size_t i = 0; i < tokens.size(); ++i)
-        as.append ((i > 0 ? " " : "") + tokens[i].text, font, tokens[i].colour);
-    if (elided)
-        as.append ((tokens.empty() ? "" : " ") + ellipsis, font, colours::textTertiary);
-    juce::TextLayout layout;
-    layout.createLayout (as, 10000.0f);
-    layout.draw (g, area.withWidth (std::max (area.getWidth(), layout.getWidth() + 4.0f)));
+    ctx.autoPinned = false;
+    syncControls();
+    ctx.refresh (true);
+    waveform.update (true);
 }
 
-void FooterBar::paint (juce::Graphics& g)
+void FooterBar::recapture()
 {
-    const auto bounds = getLocalBounds().toFloat();
-    g.setColour (colours::panel);
-    g.fillRect (bounds);
-    g.setColour (colours::lineHair);
-    g.fillRect (bounds.withHeight (hairline (g)));
-
-    auto noteArea = juce::Rectangle<float> (20.0f, 10.0f, 540.0f, 32.0f);
-    const auto chip = statusChip();
-    if (chip.text.isNotEmpty())
-    {
-        const auto f = fonts::ui (11.0f, fonts::Weight::semibold);
-        const float w = fonts::textWidth (f, chip.text) + 20.0f;
-        const auto cr = juce::Rectangle<float> (noteArea.getRight() - w, noteArea.getY() + 6.0f, w, 20.0f);
-        g.setColour (chip.colour.withAlpha (0.14f));
-        g.fillRoundedRectangle (cr, 10.0f);
-        g.setColour (chip.colour);
-        g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre ({ cr.getX() + 9.0f, cr.getCentreY() }));
-        drawText (g, chip.text, cr.withTrimmedLeft (15.0f), f, chip.colour);
-        noteArea.setRight (cr.getX() - 10.0f);
-    }
-    paintNote (g, noteArea);
-
     if (ctx.state().request.active)
+        ctx.processor.cancelActiveRequest();
+    ctx.autoPinned = false;
+    ctx.processor.unpinCapture();
+    ctx.processor.clearCapture();
+    if (standalone)
     {
-        const auto& r = ctx.state().request;
-        const auto label = progressLabel();
-        const bool server = ctx.state().engineMode == engine::EngineMode::Server;
-        drawText (g, label, { 644.0f, 10.0f, 100.0f, 16.0f }, fonts::ui (12.0f, fonts::Weight::medium),
-                  colours::textSecondary);
-        const auto track = juce::Rectangle<float> (644.0f, 32.0f, server ? 46.0f : 96.0f, 4.0f);
-        g.setColour (colours::well);
-        g.fillRoundedRectangle (track, 2.0f);
-        const float frac = std::clamp (r.progressFraction, 0.0f, 1.0f);
-        if (frac > 0.0f)
-        {
-            g.setColour (colours::info);
-            g.fillRoundedRectangle (track.withWidth (std::max (4.0f, track.getWidth() * frac)), 2.0f);
-        }
-        else if (! ctx.reducedMotion)
-        {
-            const float t = static_cast<float> (std::fmod (ctx.clock.now() * 0.8, 1.0));
-            g.setColour (colours::info.withAlpha (0.7f));
-            g.fillRoundedRectangle (juce::Rectangle<float> (track.getX() + (track.getWidth() - 24.0f) * t, track.getY(), 24.0f, 4.0f), 2.0f);
-        }
-        if (server)
-        {
-            const auto f = fonts::mono (11.0f);
-            const auto txt = juce::String::fromUTF8 ("8\xc3\x97 GPU");
-            const float w = fonts::textWidth (f, txt) + 10.0f;
-            const auto cr = juce::Rectangle<float> (740.0f - w, track.getCentreY() - 7.5f, w, 15.0f);
-            g.setColour (colours::raised);
-            g.fillRoundedRectangle (cr, 3.0f);
-            drawText (g, txt, cr, f, colours::textSecondary, juce::Justification::centred);
-        }
+        auto& player = ctx.processor.getAuditionPlayer();
+        if (! player.isPlaying() && ! player.isLiveMicEnabled())
+            ctx.processor.ensureCaptureReadyForStandalone();
     }
+    syncControls();
+    ctx.refresh (true);
+    waveform.update (true);
 }
 }

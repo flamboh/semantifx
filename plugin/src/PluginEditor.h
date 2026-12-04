@@ -1,10 +1,9 @@
 #pragma once
 
 #include "PluginProcessor.h"
-#include "ui/CaptureStrip.h"
-#include "ui/ChainStrip.h"
+#include "ui/ChainRail.h"
 #include "ui/FooterBar.h"
-#include "ui/TopBar.h"
+#include "ui/HeaderBar.h"
 #include "ui/inspector/ModuleInspector.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -38,13 +37,19 @@ public:
     ui::UiContext& getUiContext() noexcept { return context; }
     ui::AnimationClock& getAnimationClock() noexcept { return clock; }
     ui::PopoverOverlay& getOverlay() noexcept { return overlay; }
-    ui::TopBar& getTopBar() noexcept { return topBar; }
-    ui::ChainStrip& getChainStrip() noexcept { return chainStrip; }
-    ui::CaptureStrip& getCaptureStrip() noexcept { return captureStrip; }
+    ui::HeaderBar& getHeaderBar() noexcept { return header; }
+    ui::ChainRail& getChainRail() noexcept { return chainRail; }
+    ui::FooterBar& getFooterBar() noexcept { return footer; }
     ui::ModuleInspector& getInspector() noexcept { return inspector; }
     juce::Component& getScaledRoot() noexcept { return root; }
 
+    static constexpr int kInspectorTop = ui::HeaderBar::kHeight;
+    static constexpr int kInspectorHeight = 380;
+    static constexpr int kRailTop = kInspectorTop + kInspectorHeight;
+    static constexpr int kFooterTop = 617;
+
     void setUiScale (float scale);
+    void setThemeMode (ui::ThemeMode mode);
     bool handleEscape();
     void openAudioSettings();
 
@@ -59,6 +64,8 @@ private:
     void animationTick (double dtSeconds, bool liveFrame) override;
     juce::Rectangle<int> maximumSize() const;
     void setTooltipsEnabled (bool enabled);
+    void applyTheme();
+    bool togglePlayback();
     static bool isAudioFile (const juce::String& path);
 
     SemantiFXAudioProcessor& audioProcessor;
@@ -67,10 +74,9 @@ private:
     ScaledRoot root;
     ui::PopoverOverlay overlay;
     ui::UiContext context;
-    ui::TopBar topBar;
-    ui::CaptureStrip captureStrip;
+    ui::HeaderBar header;
     ui::ModuleInspector inspector;
-    ui::ChainStrip chainStrip;
+    ui::ChainRail chainRail;
     ui::FooterBar footer;
     std::unique_ptr<juce::TooltipWindow> tooltipWindow;
     bool dropHover { false };

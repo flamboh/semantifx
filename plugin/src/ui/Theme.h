@@ -10,40 +10,46 @@
 
 namespace semantifx::ui
 {
-namespace colours
+inline constexpr float kGutter = 48.0f;
+
+enum class ThemeMode
 {
-inline const juce::Colour chassis { 0xff111014 };
-inline const juce::Colour panel { 0xff19181d };
-inline const juce::Colour well { 0xff0b0a0e };
-inline const juce::Colour raised { 0xff222027 };
-inline const juce::Colour raisedHover { 0xff2b2931 };
-inline const juce::Colour raisedActive { 0xff34313b };
-inline const juce::Colour lineHair { 0xff2a2830 };
-inline const juce::Colour lineStrong { 0xff3b3843 };
-inline const juce::Colour gridMinor { 0xff1e1c23 };
-inline const juce::Colour gridMajor { 0xff2a2731 };
+    Dark,
+    Light,
+};
 
-inline const juce::Colour textPrimary { 0xffeeebf3 };
-inline const juce::Colour textSecondary { 0xffaba6b8 };
-inline const juce::Colour textTertiary { 0xff837e91 };
-inline const juce::Colour textDisabled { 0xff4e4a58 };
-inline const juce::Colour placeholder { 0xff9b95a9 };
+struct Palette
+{
+    juce::Colour surface;
+    juce::Colour surfaceContainerLow;
+    juce::Colour surfaceContainer;
+    juce::Colour surfaceContainerHigh;
+    juce::Colour surfaceContainerHighest;
+    juce::Colour onSurface;
+    juce::Colour onSurfaceVariant;
+    juce::Colour outline;
+    juce::Colour outlineVariant;
+    juce::Colour primary;
+    juce::Colour onPrimary;
+    juce::Colour primaryContainer;
+    juce::Colour onPrimaryContainer;
+    juce::Colour secondaryContainer;
+    juce::Colour onSecondaryContainer;
+    juce::Colour tertiary;
+    juce::Colour tertiaryContainer;
+    juce::Colour onTertiaryContainer;
+    juce::Colour wash;
+    juce::Colour tint;
+    juce::Colour danger;
+    juce::Colour success;
+    juce::Colour shadow;
+    juce::Colour scrim;
+};
 
-inline const juce::Colour lilac { 0xffa59ecb };
-inline const juce::Colour lilacHover { 0xffb8b2da };
-inline const juce::Colour ink { 0xff141218 };
-inline const juce::Colour rose { 0xffd9c8c4 };
-inline const juce::Colour slate { 0xff6e6a81 };
-
-inline const juce::Colour ok { 0xff7ed3a6 };
-inline const juce::Colour warn { 0xfff2c36b };
-inline const juce::Colour danger { 0xfff0787a };
-inline const juce::Colour info { 0xff7db6f0 };
-inline const juce::Colour meterMid { 0xffc9d97a };
-
-inline const juce::Colour cableIdle { 0xff585466 };
-inline const juce::Colour shadow { 0xff000000 };
-}
+const Palette& palette (ThemeMode mode) noexcept;
+const Palette& pal() noexcept;
+ThemeMode currentThemeMode() noexcept;
+void setCurrentThemeMode (ThemeMode mode) noexcept;
 
 enum class EffectKind : int
 {
@@ -58,21 +64,16 @@ enum class EffectKind : int
 
 struct EffectIdentity
 {
-    juce::Colour colour;
     const char* name;
-    const char* monogram;
+    const char* shortName;
     const char* blurb;
 };
 
 const EffectIdentity& identityFor (int typeIndex) noexcept;
-juce::Colour eqBandColour (int band) noexcept;
-const char* eqBandShortName (int band) noexcept;
 const char* eqBandLongName (int band) noexcept;
 
 namespace fonts
 {
-inline constexpr float kMinimumSize = 11.0f;
-
 enum class Weight
 {
     regular,
@@ -81,33 +82,38 @@ enum class Weight
 };
 
 juce::Font ui (float size, Weight weight = Weight::regular);
-juce::Font mono (float size, Weight weight = Weight::regular);
 float textWidth (const juce::Font& font, const juce::String& text);
 }
 
 namespace glyphs
 {
 juce::Path effect (int typeIndex);
-juce::Path power();
-juce::Path close();
-juce::Path pin();
-juce::Path recapture();
-juce::Path play();
-juce::Path stop();
-juce::Path mic();
-juce::Path micStruck();
-juce::Path enter();
-juce::Path chevronLeft();
-juce::Path chevronRight();
-juce::Path pencil();
-juce::Path padlock();
-juce::Path dots();
-juce::Path plus();
 juce::Path undo();
 juce::Path redo();
-juce::Path logoWave();
-juce::Path waveform();
 juce::Path history();
+juce::Path enter();
+juce::Path chip();
+juce::Path play();
+juce::Path stop();
+juce::Path pin();
+juce::Path recapture();
+juce::Path mic();
+juce::Path micOff();
+juce::Path ceiling();
+juce::Path wave();
+juce::Path chevronDown();
+juce::Path chevronLeft();
+juce::Path chevronRight();
+juce::Path plus();
+juce::Path check();
+juce::Path close();
+juce::Path grip();
+juce::Path trash();
+juce::Path power();
+juce::Path speaker();
+juce::Path sun();
+juce::Path moon();
+juce::Path eqBand (int band, float gainDb);
 }
 
 inline float hairline (juce::Graphics& g) noexcept
@@ -122,30 +128,27 @@ inline float snapToPixel (juce::Graphics& g, float v) noexcept
 }
 
 void drawGlyph (juce::Graphics& g, const juce::Path& glyph, juce::Rectangle<float> box,
-                juce::Colour colour, float strokeDu = 1.5f, bool filled = false);
-void drawRaised (juce::Graphics& g, juce::Rectangle<float> r, float radius,
-                 juce::Colour fill, bool pressed = false);
-void drawWell (juce::Graphics& g, juce::Rectangle<float> r, float radius);
+                juce::Colour colour, float strokeWidth = 1.4f, bool filled = false);
 void drawText (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r,
                const juce::Font& font, juce::Colour colour,
                juce::Justification just = juce::Justification::centredLeft);
-void drawCaps (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r,
-               juce::Colour colour, juce::Justification just = juce::Justification::centredLeft,
-               float size = 11.0f);
-void drawMonogram (juce::Graphics& g, int typeIndex, juce::Rectangle<float> r, float alpha = 1.0f);
 void drawFocusRing (juce::Graphics& g, juce::Rectangle<float> r, float radius);
 void drawDashedPath (juce::Graphics& g, const juce::Path& path, float thickness,
-                     float dash = 4.0f, float gap = 3.0f);
+                     float dash = 2.0f, float gap = 5.0f);
+void drawHalo (juce::Graphics& g, juce::Point<float> centre, float coreRadius = 5.5f, float haloRadius = 11.0f);
+void drawHLine (juce::Graphics& g, float y, float x0, float x1, juce::Colour colour);
+void drawVLine (juce::Graphics& g, float x, float y0, float y1, juce::Colour colour);
 
 namespace format
 {
+juce::String minus();
 juce::String hz (double hz);
 juce::String db (double db, bool sign = true, int decimals = 1);
 juce::String ms (double ms);
 juce::String seconds (double s);
 juce::String percent (double ratio);
+juce::String signedNumber (double v, int decimals);
 juce::String parameter (const protocol::ParameterSpec& spec, float value);
-std::pair<juce::String, juce::String> parameterSplit (const protocol::ParameterSpec& spec, float value);
 bool parseValue (const protocol::ParameterSpec& spec, const juce::String& text, float& out);
 }
 

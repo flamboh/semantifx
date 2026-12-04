@@ -92,6 +92,16 @@ public:
     bool editsLocked() const noexcept { return current.request.active; }
     bool previewReady() const noexcept { return current.previewActive && current.meta.isFinal && ! current.request.active; }
     int typeCount (int typeIndex) const noexcept;
+    int chainPosition (int slotIndex) const noexcept;
+    bool reorderChain (int fromIndex, int toIndex);
+    bool canAddType (int typeIndex) const noexcept;
+    std::optional<int> addEffect (int typeIndex, int insertIndex = -1);
+    void removeEffect (int slotIndex);
+    void toggleBypass (int slotIndex);
+    void resetSlot (int slotIndex);
+    juce::String slotShortName (int slotIndex) const;
+    ThemeMode themeMode() const noexcept { return currentThemeMode(); }
+    void setThemeMode (ThemeMode mode);
     int instanceDisplayIndex (int slotIndex) const noexcept;
     juce::String slotDisplayName (int slotIndex) const;
 
@@ -115,6 +125,8 @@ public:
     juce::String lastAppliedPrompt;
     juce::String lastAppliedNote;
     std::array<int, 14> eqSelectedBand {};
+    std::array<int, 14> focusParam {};
+    std::array<bool, 14> delaySync {};
     SpectrumMode spectrumMode { SpectrumMode::prePost };
     bool reducedMotion { false };
     float uiScale { 1.0f };
@@ -123,6 +135,8 @@ public:
     std::function<void()> onFocusPrompt;
     std::function<void (float)> onScaleRequested;
     std::function<void (bool)> onTooltipsToggled;
+    std::function<void()> onThemeChanged;
+    std::function<void()> onOpenAudioSettings;
 
 private:
     void notifyListeners();

@@ -3,7 +3,6 @@
 #include "EffectView.h"
 
 #include <array>
-#include <vector>
 
 namespace semantifx::ui
 {
@@ -12,9 +11,7 @@ class ReverbView final : public EffectView
 public:
     explicit ReverbView (UiContext& context);
 
-    void refreshFromState() override;
     void paint (juce::Graphics& g) override;
-    void resized() override;
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -23,58 +20,30 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override;
 
 private:
-    enum HandleId
+    static constexpr int kBands = static_cast<int> (semantifx::dsp::kReverbBandCount);
+
+    enum Handle
     {
-        handlePredelay = 0,
-        handleDecay = 1,
-        handleDamping = 2,
-        handleSize = 3,
-        handleWidth = 4,
+        predelayHandle = 0,
+        sizeHandle = 1,
+        decayHandle = 2,
     };
 
-    struct Geometry
-    {
-        juce::Path fan;
-        juce::Path broadband;
-        juce::Path broadbandFill;
-        juce::Path lowBand;
-        juce::Path highBand;
-        std::array<juce::Point<float>, 12> stemTops {};
-        std::array<float, 12> erPan {};
-        std::array<float, 12> erTimeNorm {};
-        std::array<float, 12> erGainDb {};
-        std::array<float, 8> t60s {};
-        double predelayMs { 0.0 };
-        bool valid { false };
-    };
-
-    Geometry buildGeometry (const float* params) const;
-    void recompute();
-
-    juce::Rectangle<float> energyArea() const noexcept;
+    double timeMax() const noexcept;
+    float midY() const noexcept;
+    float maxHalfHeight() const noexcept;
+    float plotRight() const noexcept;
     float xForSeconds (double s) const noexcept;
     double secondsForX (float x) const noexcept;
-    float yForDb (double db) const noexcept;
+    float envelopeHeight (const float* p, double t60, double t) const noexcept;
+    juce::Path bandOutline (const float* p, double t60, bool upper) const;
+    juce::Point<float> handlePosition (int handle) const noexcept;
+    int handleAt (juce::Point<float> p) const noexcept;
+    int selectedHandle() const noexcept;
+    void paintWidthArc (juce::Graphics& g, const float* p);
 
-    juce::Point<float> listenerPoint() const noexcept;
-    float maxArcRadius() const noexcept;
-    float arcRadiusFor (float size) const noexcept;
-    float roomHalfWidthFor (float size) const noexcept;
-    float spreadFor (float width) const noexcept;
-
-    juce::Point<float> handlePosition (int id) const noexcept;
-    int hitHandle (juce::Point<float> p) const noexcept;
-    int paramForHandle (int id) const noexcept;
-    juce::String handleReadout (int id) const;
-
-    void paintEnergy (juce::Graphics& g);
-    void paintWidthField (juce::Graphics& g);
-
-    Geometry setGeo;
-    Geometry heardGeo;
-    Geometry ghostGeo;
-    bool heardDiffers { false };
-    juce::Point<float> dragPoint;
-    juce::Point<float> lastDragPos;
+    double frozenTimeMax { 0.0 };
+    float dragStartValue { 0.0f };
+    float dragStartY { 0.0f };
 };
 }

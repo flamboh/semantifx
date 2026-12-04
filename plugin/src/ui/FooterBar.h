@@ -2,34 +2,43 @@
 
 #include "UiContext.h"
 
+#include <memory>
+
 namespace semantifx::ui
 {
-class IoMeters final : public juce::Component, public juce::SettableTooltipClient
+class WaveformScrubber final : public juce::Component,
+                               public juce::SettableTooltipClient
 {
 public:
-    explicit IoMeters (UiContext& context);
-    void update();
+    explicit WaveformScrubber (UiContext& context);
+
+    void update (bool force);
     void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
+
+    juce::String message;
+    double messageUntil { 0.0 };
 
 private:
+    void seekTo (float x);
+
     UiContext& ctx;
-    engine::AudioTelemetry::MeterSnapshot meters;
+    CaptureBuffer::WaveformSummary summary;
+    float scrubPosition { -1.0f };
 };
 
-class LimiterKey final : public juce::Button
+class LimiterPill final : public juce::Button
 {
 public:
-    explicit LimiterKey (UiContext& context);
+    explicit LimiterPill (UiContext& context);
     void paintButton (juce::Graphics& g, bool highlighted, bool down) override;
     void mouseDown (const juce::MouseEvent& e) override;
-    void mouseUp (const juce::MouseEvent& e) override;
     void openCeilingMenu();
 
 private:
     UiContext& ctx;
-    double pressStart { 0.0 };
-    bool menuOpenedByPress { false };
 };
 
 class FooterBar final : public juce::Component,
@@ -37,8 +46,16 @@ class FooterBar final : public juce::Component,
                         public AnimationClock::Client
 {
 public:
+    static constexpr int kHeight = 42;
+
     explicit FooterBar (UiContext& context);
     ~FooterBar() override;
+
+    bool loadAudioFile (const juce::File& file);
+    bool isStandalone() const noexcept { return standalone; }
+    void openSourceMenu();
+
+    std::function<void()> onOpenAudioSettings;
 
     void uiStateChanged() override;
     void animationTick (double dtSeconds, bool liveFrame) override;
@@ -46,24 +63,29 @@ public:
     void resized() override;
 
 private:
-    struct Chip
-    {
-        juce::String text;
-        juce::Colour colour;
-        juce::String tooltip;
-    };
-
-    Chip statusChip() const;
-    juce::String progressLabel() const;
-    void paintNote (juce::Graphics& g, juce::Rectangle<float> area);
+    void selectSource (int index);
+    void chooseFile();
+    void togglePlay();
+    void toggleMic();
+    void confirmMic();
+    void togglePin();
+    void recapture();
+    void refreshCaptureFromLoop();
     void syncControls();
+    juce::String sourceName() const;
 
     UiContext& ctx;
-    RaisedKey undoKey { "Undo" };
-    RaisedKey redoKey { "Redo" };
-    RaisedKey cancelKey { "Cancel" };
-    RaisedKey acceptKey { "Accept" };
-    IoMeters meters;
-    LimiterKey limiterKey;
+    const bool standalone;
+    TextPill sourcePill { "Guitar", TextPill::Style::quiet };
+    IconButton playButton { "Play loop", glyphs::play() };
+    WaveformScrubber waveform;
+    IconButton pinButton { "Pin capture", glyphs::pin() };
+    IconButton recaptureButton { "Take a fresh capture", glyphs::recapture() };
+    IconButton micButton { "Live input", glyphs::micOff() };
+    HairSlider amount;
+    LimiterPill limiter;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::File lastUserFile;
+    int amountTextX { 0 };
 };
 }

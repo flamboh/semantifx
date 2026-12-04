@@ -173,9 +173,17 @@ public:
         const auto* data = audioSlots[static_cast<std::size_t> (slot)].get();
         if (data == nullptr || data->playbackLeft.empty())
             return 0.0f;
+        const float seek = pendingSeek.load (std::memory_order_acquire);
+        if (seek >= 0.0f)
+            return seek;
         const auto pos = playhead.load (std::memory_order_relaxed);
         return static_cast<float> (pos % data->playbackLeft.size())
              / static_cast<float> (data->playbackLeft.size());
+    }
+
+    void seekNormalized (float position) noexcept
+    {
+        pendingSeek.store (std::clamp (position, 0.0f, 1.0f), std::memory_order_release);
     }
 
     double getLoopDurationSeconds() const noexcept
@@ -210,6 +218,9 @@ public:
         const std::size_t len = data->playbackLeft.size();
         const float gain = gainLinear.load (std::memory_order_acquire);
         std::size_t pos = playhead.load (std::memory_order_relaxed) % len;
+        const float seek = pendingSeek.exchange (-1.0f, std::memory_order_acq_rel);
+        if (seek >= 0.0f)
+            pos = std::min (len - 1u, static_cast<std::size_t> (static_cast<double> (seek) * static_cast<double> (len)));
 
         for (int n = 0; n < numSamples; ++n)
         {
@@ -359,5 +370,6 @@ private:
     std::atomic<bool> playing { false };
     std::atomic<bool> liveMicEnabled { false };
     std::atomic<float> gainLinear { 1.0f };
+    std::atomic<float> pendingSeek { -1.0f };
 };
 }

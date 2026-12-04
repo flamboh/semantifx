@@ -12,10 +12,8 @@ public:
     explicit CompressorView (UiContext& context);
 
     void paint (juce::Graphics& g) override;
-    void resized() override;
     void liveTick (double dtSeconds) override;
     void slotChanged() override;
-
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -25,40 +23,27 @@ public:
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
 private:
-    enum Handle
-    {
-        thresholdHandle = 0,
-        ratioHandle = 1,
-    };
+    static constexpr double kMinDb = -60.0;
+    static constexpr double kMaxDb = 0.0;
+    static constexpr float kMaxGrDb = 18.0f;
+    static constexpr int kHistory = 240;
 
-    static constexpr int kHistory = 128;
-
-    juce::Rectangle<float> plotArea() const noexcept;
-    juce::Rectangle<float> timelineArea() const noexcept;
-    juce::Rectangle<float> meterArea() const noexcept;
-    juce::Rectangle<float> sketchArea() const noexcept;
-    float xForIn (double db) const noexcept;
-    double inForX (float x) const noexcept;
+    float splitX() const noexcept;
+    float baselineY() const noexcept;
+    float xForDb (double db) const noexcept;
+    double dbForX (float x) const noexcept;
     float yForDb (double db) const noexcept;
-    double ratioHandleInputDb (double thresholdDb) const noexcept;
-    juce::Point<float> thresholdPos() const noexcept;
-    juce::Point<float> ratioPos() const noexcept;
-    juce::Path buildCurve (double th, double ratio, double knee, double makeup) const;
-    int handleAt (juce::Point<float> p) const noexcept;
+    double outputDb (const float* p, double inputDb) const noexcept;
+    juce::Point<float> thresholdHandle() const noexcept;
+    juce::Rectangle<float> traceArea() const noexcept;
+    float yForGr (float gr) const noexcept;
+    void paintTransfer (juce::Graphics& g, const float* p);
+    void paintTrace (juce::Graphics& g);
 
-    void paintPlot (juce::Graphics& g);
-    void paintTimeline (juce::Graphics& g);
-    void paintSide (juce::Graphics& g);
-
-    SegmentedControl zoom { juce::StringArray { "1s", "4s" } };
-    std::array<float, kHistory> inputHistory {};
-    std::array<float, kHistory> grHistory {};
-    int historyPos { 0 };
+    std::array<float, kHistory> history {};
+    int writeIndex { 0 };
     float latestInputDb { -120.0f };
     float latestGrDb { 0.0f };
-    float holdGrDb { 0.0f };
-    double holdTimer { 0.0 };
-    float dragStartValue { 0.0f };
-    float dragStartCoord { 0.0f };
+    float shownGrDb { 0.0f };
 };
 }

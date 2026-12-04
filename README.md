@@ -17,17 +17,17 @@ SemantiFX v2 is built from the ground up around three pillars:
      - **`reverb`**: Procedural deterministic `xorshift32` 8-band stereo reverb with 12 early reflections, fractional pre-delay, up to 4.5 s RT60 tail, analytical unit-energy normalization, and lock-free `juce::dsp::Convolution` (`Normalise::no`, `Trim::no`).
    - Verified across **177 multi-rate fuzzed C++ vs Python parity fixtures** (44.1 / 48 / 96 kHz, uneven host block sizes) at **-63 dB to -140 dB** relative RMS error, with constant 30-sample host latency padding and a switchable True-Peak safety limiter.
 
-2. **Dual-Mode ML Inference (Local Consumer Mode + Dual-4090 Studio Server)**
-   - **Fine-Tuned FX-CLAP** (`inference/checkpoints/fx_clap/`, 13 MB): `laion/larger_clap_music_and_speech` (48 kHz) with **frozen `RoBERTa` text encoder**, LoRA (`r=16`) on `HTSAT`, and a zero-initialized Residual Delta-FX Head trained on 28,800 multi-instrument + SocialFX pairs across 2× RTX 4090s. Boosts unseen hard-negative accuracy from `66.3% → 92.0%`, zero-shot OOD compound accuracy from `81.7% → 99.3%`, and achieves `0.0040` mean `±6 dB` loudness invariance.
-   - **Unified `FXPriorNet`** (`inference/checkpoints/fx_prior/prior.pt`, 16 MB, 4.11M params): Audio-conditioned autoregressive slot decoder (matching the 14-slot max-2-per-type pool) + 4-mode Mixture-of-Gaussians parameter head (`87.8%` held-out Effect-Set F1, ~12 ms instant preview).
-   - **Local Mode (`scripts/serve-local`, port 8421)**: Runs natively on Apple Silicon MPS / CPU — instant prior preview followed by selective FX-CLAP refinement (locking timing/predelay/attack/release/makeup) gated by an independent Vanilla+FX-CLAP ensemble check.
-   - **Server Mode (`scripts/serve-vectr`, port 8420)**: Runs on dual-GPU hardware (`vectr`, 2× RTX 4090):
-     - **GPU 0**: `Qwen2-Audio-7B-Instruct` (`bf16`) listens to the dry capture alongside measured acoustic stats and plans complex/refine chains in compact constrained JSON.
-     - **GPU 1**: Speculative instant prior preview + parallel **K=8 batched GPU multi-start** FX-CLAP optimization + independent ensemble re-ranking.
-   - See full benchmarks in [`docs/experiments/2026-12-04-v2-ml-benchmark.md`](docs/experiments/2026-12-04-v2-ml-benchmark.md).
+2. **Dual-Mode ML Inference — 100× Accelerated with `FXTurboNet`**
+   - **Fine-Tuned FX-CLAP** (`inference/checkpoints/fx_clap/`, 13 MB): `laion/larger_clap_music_and_speech` (48 kHz) with **frozen `RoBERTa` text encoder**, LoRA (`r=16`) on `HTSAT`, and a zero-initialized Residual Delta-FX Head trained on 28,800 multi-instrument + SocialFX pairs across 2× RTX 4090s (`92.0%` unseen hard-negative acc, `99.3%` zero-shot OOD compound acc, `0.0040` mean `±6 dB` loudness invariance).
+   - **Unified `FXPriorNet`** (`inference/checkpoints/fx_prior/prior.pt`, 16 MB, 4.11M params): Audio-conditioned autoregressive slot decoder (matching the 14-slot max-2-per-type pool) + 4-mode Mixture-of-Gaussians parameter head (`87.8%` held-out Effect-Set F1).
+   - **`FXTurboNet`** (`inference/checkpoints/fx_turbo/turbo.pt`, 21 MB, 5.55M params): End-to-end FiLM residual multi-candidate refiner trained directly through the differentiable fast GPU/MPS DSP engine against the `0.55 FX-CLAP + 0.45 Vanilla-CLAP` ensemble.
+   - **Local Mode (`scripts/serve-local`, port 8421)**: Native Apple Silicon MPS/CPU — `Turbo-1` in **20.8 ms** P50 (`1,217×` faster than 64-step local), `Turbo-K4` reranked in **149.0 ms** P50 (`170×` faster).
+   - **Server Mode (`scripts/serve-vectr`, port 8420)**: Lockstep dual-GPU (`cuda:0` merged-LoRA `bf16` FX-CLAP + `cuda:1` `bf16` Vanilla-CLAP, `3.77 GB` total VRAM, opt-in `--enable-qwen`) — `Turbo-K32` in **69.7 ms** P50 (`133×` faster), and `Turbo-K32 + Polish` in **193.5 ms** P50 (`0.335` ensemble score, beating the old 64-step local optimizer).
+   - See full benchmarks in [`docs/experiments/2026-12-04-v2-turbo-100x-benchmark.md`](docs/experiments/2026-12-04-v2-turbo-100x-benchmark.md) and [`docs/experiments/2026-12-04-v2-ml-benchmark.md`](docs/experiments/2026-12-04-v2-ml-benchmark.md).
 
-3. **Greenfield JUCE 8 Plugin Interface**
-   - Tactile warm-graphite / lilac / rose studio interface (1080×680 aspect-locked vector scaling) featuring a dedicated patch-cable chain strip, 7 true-math visual module inspectors with live FFT/GR/harmonics telemetry, loudness-matched DRY|FX A/B, global Amount (0–100%) morphing, preview-vs-committed ghost curves, contiguous rolling capture with silence-freeze & pinning, and a built-in Standalone audition player (Guitar / Drums / Piano / WAV, mic OFF by default).
+3. **Flat v3 + Material 3 Expressive JUCE 8 Interface**
+   - Clean, flat, zero-all-caps studio interface (`1080×680` aspect-locked vector scaling, bundled Geist typography) with **M3E Raspberry Dark** default and **M3E Raspberry Light** toggle in Settings.
+   - Hero sans-serif prompt with linked engineer-note clause highlight, 7 full-bleed edge-to-edge true-math visual inspectors with live FFT/GR/harmonics telemetry, flat vector parameter rings, genuinely draggable M3E chain tiles flanked by hairline stereo In/Out meters, loudness-matched A/B, global Amount (`0–100%`) morphing, preview-vs-committed ghost curves, contiguous rolling capture with silence-freeze & pinning, and a quiet Standalone audition bar (`Guitar` / `Drums` / `Piano` / audio file, mic off by default).
 
 ## Quick Start
 
