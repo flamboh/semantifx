@@ -110,7 +110,7 @@ public:
         addAndMakeVisible (engineMode);
 
         deepPolish.setToggleState (s.deepPolish, juce::dontSendNotification);
-        deepPolish.setTooltip (juce::String::fromUTF8 ("Polish each suggestion on this computer. About 1.5 s, higher accuracy."));
+        deepPolish.setTooltip (juce::String::fromUTF8 ("Polish each suggestion on this computer. About 0.9 s, higher accuracy."));
         deepPolish.onClick = [this] { ctx.setDeepPolish (deepPolish.getToggleState()); };
         addChildComponent (deepPolish);
 
@@ -159,6 +159,21 @@ public:
         };
         addAndMakeVisible (tooltips);
 
+        tasteToggle.setToggleState (s.tasteLoggingEnabled, juce::dontSendNotification);
+        tasteToggle.onClick = [this]
+        {
+            ctx.processor.setTasteLoggingEnabled (tasteToggle.getToggleState());
+            ctx.refresh (true);
+        };
+        addAndMakeVisible (tasteToggle);
+
+        tasteResetButton.onClick = [this]
+        {
+            ctx.processor.resetTasteLog();
+            ctx.refresh (true);
+        };
+        addAndMakeVisible (tasteResetButton);
+
         audioButton.setLeadingGlyph (glyphs::speaker());
         audioButton.onClick = [this]
         {
@@ -174,6 +189,7 @@ public:
             addAndMakeVisible (l);
 
         ctx.addListener (this);
+        ctx.processor.refreshTasteStats();
         syncLocalOnly();
         setSize (312, preferredHeight());
     }
@@ -189,6 +205,7 @@ public:
         engineMode.setSelected (s.engineMode == engine::EngineMode::Server ? 1 : 0);
         consent.setToggleState (s.uploadConsent, juce::dontSendNotification);
         deepPolish.setToggleState (s.deepPolish, juce::dontSendNotification);
+        tasteToggle.setToggleState (s.tasteLoggingEnabled, juce::dontSendNotification);
         appearance.setSelected (ctx.themeMode() == ThemeMode::Light ? 1 : 0);
         urlField.setColour (juce::TextEditor::backgroundColourId, pal().surfaceContainerHighest);
         urlField.setColour (juce::TextEditor::textColourId, pal().onSurface);
@@ -212,17 +229,17 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (8, 6);
-        engineLabel.setBounds (r.removeFromTop (20));
-        r.removeFromTop (6);
-        engineMode.setBounds (r.removeFromTop (32));
-        r.removeFromTop (8);
-        statusArea = r.removeFromTop (20);
-        r.removeFromTop (8);
+        engineLabel.setBounds (r.removeFromTop (18));
+        r.removeFromTop (4);
+        engineMode.setBounds (r.removeFromTop (28));
+        r.removeFromTop (5);
+        statusArea = r.removeFromTop (18);
+        r.removeFromTop (5);
         if (deepPolish.isVisible())
         {
-            polishArea = r.removeFromTop (38);
-            deepPolish.setBounds (polishArea.withSizeKeepingCentre (polishArea.getWidth(), 32).removeFromRight (44));
-            r.removeFromTop (8);
+            polishArea = r.removeFromTop (34);
+            deepPolish.setBounds (polishArea.withSizeKeepingCentre (polishArea.getWidth(), 28).removeFromRight (44));
+            r.removeFromTop (10);
         }
         else
         {
@@ -230,36 +247,39 @@ public:
         }
         if (urlField.isVisible())
         {
-            auto urlRow = r.removeFromTop (32);
+            auto urlRow = r.removeFromTop (30);
             testButton.setBounds (urlRow.removeFromRight (56));
             urlRow.removeFromRight (8);
             urlField.setBounds (urlRow);
-            r.removeFromTop (14);
+            r.removeFromTop (10);
         }
-        else
-        {
-            r.removeFromTop (6);
-        }
-        privacyDividerY = static_cast<float> (r.getY()) - 7.0f;
-        privacyLabel.setBounds (r.removeFromTop (20));
+        privacyDividerY = static_cast<float> (r.getY()) - 5.0f;
+        privacyLabel.setBounds (r.removeFromTop (18));
         r.removeFromTop (2);
-        consentArea = r.removeFromTop (32);
+        consentArea = r.removeFromTop (28);
         consent.setBounds (consentArea.removeFromRight (44));
-        r.removeFromTop (14);
-        dividerY = static_cast<float> (r.getY()) - 7.0f;
-        appearanceLabel.setBounds (r.removeFromTop (20));
-        r.removeFromTop (6);
-        appearance.setBounds (r.removeFromTop (32));
-        r.removeFromTop (14);
-        scaleLabel.setBounds (r.removeFromTop (20));
-        r.removeFromTop (6);
-        scale.setBounds (r.removeFromTop (32));
-        r.removeFromTop (12);
-        tooltipArea = r.removeFromTop (32);
-        tooltips.setBounds (tooltipArea.removeFromRight (44));
+        r.removeFromTop (2);
+        tasteToggleArea = r.removeFromTop (28);
+        tasteToggle.setBounds (tasteToggleArea.removeFromRight (44));
+        r.removeFromTop (2);
+        tasteStatsArea = r.removeFromTop (24);
+        tasteResetButton.setBounds (tasteStatsArea.removeFromRight (54));
+        tasteStatsArea.removeFromRight (8);
+        r.removeFromTop (10);
+        dividerY = static_cast<float> (r.getY()) - 5.0f;
+        appearanceLabel.setBounds (r.removeFromTop (18));
+        r.removeFromTop (4);
+        appearance.setBounds (r.removeFromTop (28));
         r.removeFromTop (8);
+        scaleLabel.setBounds (r.removeFromTop (18));
+        r.removeFromTop (4);
+        scale.setBounds (r.removeFromTop (28));
+        r.removeFromTop (6);
+        tooltipArea = r.removeFromTop (28);
+        tooltips.setBounds (tooltipArea.removeFromRight (44));
+        r.removeFromTop (6);
         if (audioButton.isVisible())
-            audioButton.setBounds (r.removeFromTop (34).withWidth (static_cast<int> (audioButton.idealWidth())));
+            audioButton.setBounds (r.removeFromTop (30).withWidth (static_cast<int> (audioButton.idealWidth())));
     }
 
     void paint (juce::Graphics& g) override
@@ -281,11 +301,16 @@ public:
         if (! polishArea.isEmpty())
         {
             auto pa = polishArea.toFloat();
-            drawText (g, "Deep polish", pa.removeFromTop (19.0f), fonts::ui (12.5f), c.onSurface);
-            drawText (g, juce::String::fromUTF8 ("~1.5 s \xc2\xb7 higher accuracy"), pa, fonts::ui (11.5f), c.onSurfaceVariant);
+            drawText (g, "Deep polish", pa.removeFromTop (18.0f), fonts::ui (12.5f), c.onSurface);
+            drawText (g, juce::String::fromUTF8 ("~0.9 s \xc2\xb7 higher accuracy"), pa, fonts::ui (11.5f), c.onSurfaceVariant);
         }
         drawHLine (g, privacyDividerY, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
         drawText (g, "Send audio to server", consentArea.toFloat(), fonts::ui (12.5f), c.onSurface);
+        drawText (g, "Learn from edits", tasteToggleArea.toFloat(), fonts::ui (12.5f), c.onSurface);
+        const int count = (s.tasteEditsTrained > 0) ? s.tasteEditsTrained : s.tasteEditsCollected;
+        const juce::String noun = (count == 1) ? " edit " : " edits ";
+        const juce::String verb = (s.tasteEditsTrained > 0) ? "learned" : "collected";
+        drawText (g, juce::String (count) + noun + verb, tasteStatsArea.toFloat(), fonts::ui (11.5f), c.onSurfaceVariant);
         drawHLine (g, dividerY, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
         drawText (g, "Tooltips", tooltipArea.toFloat(), fonts::ui (12.5f), c.onSurface);
     }
@@ -301,13 +326,13 @@ private:
 
     int preferredHeight() const
     {
-        int h = 340;
+        int h = 346;
         if (deepPolish.isVisible())
-            h += 48;
-        if (urlField.isVisible())
-            h += 46;
-        if (ctx.state().standalone)
             h += 44;
+        if (urlField.isVisible())
+            h += 40;
+        if (ctx.state().standalone)
+            h += 36;
         return h;
     }
 
@@ -332,11 +357,15 @@ private:
     PillSegments appearance { juce::StringArray { "Dark", "Light" } };
     PillSegments scale { juce::StringArray { "85%", "100%", "115%", "130%" } };
     SwitchToggle tooltips { "Tooltips" };
+    SwitchToggle tasteToggle { "Learn from edits" };
+    TextPill tasteResetButton { "Reset", TextPill::Style::outline };
     TextPill audioButton { juce::String::fromUTF8 ("Audio settings\xe2\x80\xa6"), TextPill::Style::outline };
     juce::Rectangle<int> statusArea;
     juce::Rectangle<int> polishArea;
     juce::Rectangle<int> consentArea;
     juce::Rectangle<int> tooltipArea;
+    juce::Rectangle<int> tasteToggleArea;
+    juce::Rectangle<int> tasteStatsArea;
     float privacyDividerY { 0.0f };
     float dividerY { 0.0f };
 };

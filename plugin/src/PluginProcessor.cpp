@@ -239,6 +239,8 @@ SemantiFXAudioProcessor::SemantiFXAudioProcessor()
     stageEngineState (0, initState, true);
     stageEngineState (1, initState, true);
 
+    tasteShared->loggingEnabled.store (engine::TasteTracker::loadGlobalTasteLoggingEnabled(), std::memory_order_release);
+
     reverbThread = std::make_unique<ReverbBuilderThread> (*this);
     reverbThread->startThread (juce::Thread::Priority::normal);
 
@@ -488,6 +490,7 @@ void SemantiFXAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     float* outL = buffer.getWritePointer (0);
     float* outR = (numChannels >= 2) ? buffer.getWritePointer (1) : nullptr;
 
+    float blockPeak = 0.0f;
     for (int n = 0; n < numSamples; ++n)
     {
         currentAbMix += abSmoothCoeff * (targetAb - currentAbMix);
@@ -500,6 +503,7 @@ void SemantiFXAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
                                                + dryW * static_cast<double> (dryL[n]));
         const float finalR = static_cast<float> (wetW * static_cast<double> (wetAR[n])
                                                + dryW * static_cast<double> (dryR[n]));
+        blockPeak = std::max (blockPeak, std::max (std::abs (finalL), std::abs (finalR)));
 
         if (numChannels == 1)
         {
@@ -511,6 +515,9 @@ void SemantiFXAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             outR[n] = finalR;
         }
     }
+
+    lastBlockWetActive.store (blockPeak > 1.0e-3f, std::memory_order_relaxed);
+    audioBlockCounter.fetch_add (1ull, std::memory_order_release);
 
     std::array<const float*, 2> finalOutPtrs { outL, (numChannels >= 2) ? outR : outL };
     telemetry.pushOutputBlock (finalOutPtrs.data(), 2, numSamples, currentSampleRate);
@@ -540,6 +547,8 @@ void SemantiFXAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         serverUrlCopy = editorModel.getServerUrl();
         consentCopy = editorModel.getUploadConsent();
         fallbackCopy = editorModel.getFallbackToLocal();
+        if (auto ev = tasteTracker.onStateSaved (currentEpochMillis()))
+            pendingTasteEvents.push_back (std::move (*ev));
     }
 
     writeChainToValueTree (root, audible);
@@ -633,6 +642,8 @@ void SemantiFXAudioProcessor::setStateInformation (const void* data, int sizeInB
         editorModel.setServerUrl (srvUrl);
         editorModel.setUploadConsent (consent);
         editorModel.setFallbackToLocal (fallback);
+        tasteTracker.reset();
+        pendingTasteEvents.clear();
     }
 
     auditionPlayer.setLiveMicEnabled (false);
@@ -801,14 +812,67 @@ void SemantiFXAudioProcessor::syncModelFromExternalApvts()
                     changed = editorModel.setSlotParameter (slotIdx, static_cast<int> (p), v, false) || changed;
             }
         }
+        if (changed)
+            tasteTracker.onEdit (editorModel.audibleState(), engine::EditOrigin::HostAutomation, currentEpochMillis());
     }
     if (changed)
         notifyUiChanged();
 }
 
+void SemantiFXAudioProcessor::dispatchTasteEvent (const engine::TasteEvent& event)
+{
+    if (! tasteShared->loggingEnabled.load (std::memory_order_acquire))
+        return;
+    if (event.feedbackToken.empty() || ! engine::TasteTracker::isLoopbackUrl (event.targetUrl))
+        return;
+    const std::string body = engine::TasteTracker::serializeFeedbackJson (event);
+    auto shared = tasteShared;
+    engineClient.postTasteFeedback (event.targetUrl, body, [shared] (const engine::TasteStatsInfo& info)
+    {
+        if (! info.ok)
+            return;
+        shared->editsCollected.store (info.editsCollected, std::memory_order_relaxed);
+        shared->editsTrained.store (info.editsTrained, std::memory_order_relaxed);
+        shared->adapterActive.store (info.adapterActive, std::memory_order_relaxed);
+        shared->loggingEnabled.store (info.loggingEnabled, std::memory_order_relaxed);
+        shared->dirty.store (true, std::memory_order_release);
+    });
+}
+
 void SemantiFXAudioProcessor::timerCallback()
 {
     syncModelFromExternalApvts();
+
+    const std::int64_t nowMs = currentEpochMillis();
+    const std::int64_t dtMs = (lastTimerTickMs > 0) ? (nowMs - lastTimerTickMs) : 50;
+    lastTimerTickMs = nowMs;
+
+    const std::uint64_t curBlock = audioBlockCounter.load (std::memory_order_acquire);
+    const bool blocksAdvanced = (curBlock != lastObservedAudioBlock);
+    lastObservedAudioBlock = curBlock;
+    const bool wetActive = lastBlockWetActive.load (std::memory_order_relaxed);
+
+    std::vector<engine::TasteEvent> toDispatch;
+    {
+        std::lock_guard<std::mutex> lock (modelMutex);
+        if (auto ev = tasteTracker.onAudioActivityTick (
+                blocksAdvanced, wetActive, isAbDry(), isNonRealtime(), dtMs, nowMs))
+        {
+            toDispatch.push_back (std::move (*ev));
+        }
+        if (! pendingTasteEvents.empty())
+        {
+            for (auto& ev : pendingTasteEvents)
+                toDispatch.push_back (std::move (ev));
+            pendingTasteEvents.clear();
+        }
+    }
+
+    for (const auto& ev : toDispatch)
+        dispatchTasteEvent (ev);
+
+    if (tasteShared->dirty.exchange (false, std::memory_order_acq_rel))
+        notifyUiChanged();
 }
 
 void SemantiFXAudioProcessor::notifyUiChanged()
@@ -892,12 +956,23 @@ bool SemantiFXAudioProcessor::undo()
 {
     engine::ChainState next;
     bool ok = false;
+    std::optional<engine::TasteEvent> pendingEv;
     {
         std::lock_guard<std::mutex> lock (modelMutex);
+        const bool wasFinalPreview = editorModel.isPreviewActive() && editorModel.getPreviewMeta().isFinal;
         ok = editorModel.undo();
         if (ok)
+        {
             next = editorModel.audibleState();
+            const auto nowMs = currentEpochMillis();
+            if (wasFinalPreview)
+                pendingEv = tasteTracker.onPreviewRejected (nowMs);
+            else
+                tasteTracker.onEdit (next, engine::EditOrigin::User, nowMs);
+        }
     }
+    if (pendingEv.has_value())
+        dispatchTasteEvent (*pendingEv);
     if (! ok)
         return false;
     applyModelChainState (next, true);
@@ -914,7 +989,10 @@ bool SemantiFXAudioProcessor::redo()
         std::lock_guard<std::mutex> lock (modelMutex);
         ok = editorModel.redo();
         if (ok)
+        {
             next = editorModel.audibleState();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
+        }
     }
     if (! ok)
         return false;
@@ -930,9 +1008,14 @@ bool SemantiFXAudioProcessor::commitPreview()
     bool ok = false;
     {
         std::lock_guard<std::mutex> lock (modelMutex);
+        const bool wasFinal = editorModel.getPreviewMeta().isFinal;
         ok = editorModel.commitPreview();
         if (ok)
+        {
             next = editorModel.audibleState();
+            if (wasFinal)
+                tasteTracker.onPreviewAccepted (currentEpochMillis());
+        }
     }
     if (! ok)
         return false;
@@ -947,16 +1030,24 @@ bool SemantiFXAudioProcessor::discardPreview()
     engine::ChainState next;
     bool ok = false;
     std::uint64_t cancelId = 0;
+    std::optional<engine::TasteEvent> pendingEv;
     {
         std::lock_guard<std::mutex> lock (modelMutex);
         if (editorModel.getActiveRequest().active)
             cancelId = editorModel.getActiveRequest().attemptId;
+        const bool wasFinal = editorModel.getPreviewMeta().isFinal;
         ok = editorModel.discardPreview();
         if (ok)
+        {
             next = editorModel.audibleState();
+            if (wasFinal)
+                pendingEv = tasteTracker.onPreviewRejected (currentEpochMillis());
+        }
     }
     if (cancelId != 0)
         engineClient.cancelAnalysis (cancelId);
+    if (pendingEv.has_value())
+        dispatchTasteEvent (*pendingEv);
     if (! ok)
         return false;
     applyModelChainState (next, true);
@@ -973,7 +1064,10 @@ bool SemantiFXAudioProcessor::recallHistoryEntry (std::size_t index)
         std::lock_guard<std::mutex> lock (modelMutex);
         ok = editorModel.recallHistoryEntry (index);
         if (ok)
+        {
             next = editorModel.audibleState();
+            tasteTracker.reset();
+        }
     }
     if (! ok)
         return false;
@@ -986,7 +1080,10 @@ bool SemantiFXAudioProcessor::recallHistoryEntry (std::size_t index)
 void SemantiFXAudioProcessor::beginEditGesture()
 {
     std::lock_guard<std::mutex> lock (modelMutex);
+    const bool wasFinalPreview = editorModel.isPreviewActive() && editorModel.getPreviewMeta().isFinal;
     editorModel.beginEditGesture();
+    if (wasFinalPreview)
+        tasteTracker.onPreviewAccepted (currentEpochMillis());
 }
 
 void SemantiFXAudioProcessor::endEditGesture()
@@ -1003,7 +1100,10 @@ bool SemantiFXAudioProcessor::setSlotParameter (int slotIndex, int paramIndex, f
         std::lock_guard<std::mutex> lock (modelMutex);
         ok = editorModel.setSlotParameter (slotIndex, paramIndex, value, pushUndo);
         if (ok)
+        {
             next = editorModel.audibleState();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
+        }
     }
     if (! ok)
         return false;
@@ -1021,7 +1121,10 @@ bool SemantiFXAudioProcessor::setAmount (float value, bool pushUndo)
         std::lock_guard<std::mutex> lock (modelMutex);
         ok = editorModel.setAmount (value, pushUndo);
         if (ok)
+        {
             next = editorModel.audibleState();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
+        }
     }
     if (! ok)
         return false;
@@ -1039,7 +1142,10 @@ std::optional<slots::Slot> SemantiFXAudioProcessor::addSlot (int typeIndex)
         std::lock_guard<std::mutex> lock (modelMutex);
         added = editorModel.addSlot (typeIndex);
         if (added.has_value())
+        {
             next = editorModel.audibleState();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
+        }
     }
     if (! added.has_value())
         return std::nullopt;
@@ -1062,6 +1168,7 @@ bool SemantiFXAudioProcessor::removeSlot (int slotIndex)
         {
             next = editorModel.audibleState();
             newSel = editorModel.getSelectedSlotIndex();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
         }
     }
     if (! ok)
@@ -1081,7 +1188,10 @@ bool SemantiFXAudioProcessor::moveSlot (int fromIndex, int toIndex)
         std::lock_guard<std::mutex> lock (modelMutex);
         ok = editorModel.moveSlot (fromIndex, toIndex);
         if (ok)
+        {
             next = editorModel.audibleState();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
+        }
     }
     if (! ok)
         return false;
@@ -1099,7 +1209,10 @@ bool SemantiFXAudioProcessor::toggleSlotBypass (int slotIndex)
         std::lock_guard<std::mutex> lock (modelMutex);
         ok = editorModel.toggleSlotBypass (slotIndex);
         if (ok)
+        {
             next = editorModel.audibleState();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
+        }
     }
     if (! ok)
         return false;
@@ -1117,7 +1230,10 @@ bool SemantiFXAudioProcessor::revertSlotToCommitted (int slotIndex)
         std::lock_guard<std::mutex> lock (modelMutex);
         ok = editorModel.revertSlotToCommitted (slotIndex);
         if (ok)
+        {
             next = editorModel.audibleState();
+            tasteTracker.onEdit (next, engine::EditOrigin::User, currentEpochMillis());
+        }
     }
     if (! ok)
         return false;
@@ -1134,6 +1250,7 @@ void SemantiFXAudioProcessor::clearChain()
         std::lock_guard<std::mutex> lock (modelMutex);
         editorModel.clearChain();
         next = editorModel.audibleState();
+        tasteTracker.reset();
     }
     applyModelChainState (next, true);
     syncApvtsFromAudibleState (next);
@@ -1274,6 +1391,104 @@ void SemantiFXAudioProcessor::setFallbackToLocal (bool fallback)
     {
         std::lock_guard<std::mutex> lock (modelMutex);
         editorModel.setFallbackToLocal (fallback);
+    }
+    notifyUiChanged();
+}
+
+bool SemantiFXAudioProcessor::isTasteLoggingEnabled() const noexcept
+{
+    return tasteShared->loggingEnabled.load (std::memory_order_acquire);
+}
+
+void SemantiFXAudioProcessor::setTasteLoggingEnabled (bool enabled)
+{
+    tasteShared->loggingEnabled.store (enabled, std::memory_order_release);
+    engine::TasteTracker::saveGlobalTasteLoggingEnabled (enabled);
+    std::string localTarget;
+    {
+        std::lock_guard<std::mutex> lock (modelMutex);
+        localTarget = editorModel.getLocalUrl();
+        if (! enabled)
+            pendingTasteEvents.clear();
+    }
+    if (engine::TasteTracker::isLoopbackUrl (localTarget))
+    {
+        auto shared = tasteShared;
+        engineClient.putTastePreferences (localTarget, enabled, [shared] (const engine::TasteStatsInfo& info)
+        {
+            if (! info.ok)
+                return;
+            shared->editsCollected.store (info.editsCollected, std::memory_order_relaxed);
+            shared->editsTrained.store (info.editsTrained, std::memory_order_relaxed);
+            shared->adapterActive.store (info.adapterActive, std::memory_order_relaxed);
+            shared->loggingEnabled.store (info.loggingEnabled, std::memory_order_relaxed);
+            shared->dirty.store (true, std::memory_order_release);
+        });
+    }
+    notifyUiChanged();
+}
+
+int SemantiFXAudioProcessor::getTasteEditsCollected() const noexcept
+{
+    return tasteShared->editsCollected.load (std::memory_order_relaxed);
+}
+
+int SemantiFXAudioProcessor::getTasteEditsTrained() const noexcept
+{
+    return tasteShared->editsTrained.load (std::memory_order_relaxed);
+}
+
+bool SemantiFXAudioProcessor::isTasteAdapterActive() const noexcept
+{
+    return tasteShared->adapterActive.load (std::memory_order_relaxed);
+}
+
+void SemantiFXAudioProcessor::refreshTasteStats()
+{
+    std::string localTarget;
+    {
+        std::lock_guard<std::mutex> lock (modelMutex);
+        localTarget = editorModel.getLocalUrl();
+    }
+    if (! engine::TasteTracker::isLoopbackUrl (localTarget))
+        return;
+    auto shared = tasteShared;
+    engineClient.getTasteStats (localTarget, [shared] (const engine::TasteStatsInfo& info)
+    {
+        if (! info.ok)
+            return;
+        shared->editsCollected.store (info.editsCollected, std::memory_order_relaxed);
+        shared->editsTrained.store (info.editsTrained, std::memory_order_relaxed);
+        shared->adapterActive.store (info.adapterActive, std::memory_order_relaxed);
+        shared->loggingEnabled.store (info.loggingEnabled, std::memory_order_relaxed);
+        shared->dirty.store (true, std::memory_order_release);
+    });
+}
+
+void SemantiFXAudioProcessor::resetTasteLog()
+{
+    std::string localTarget;
+    {
+        std::lock_guard<std::mutex> lock (modelMutex);
+        localTarget = editorModel.getLocalUrl();
+        tasteTracker.reset();
+        pendingTasteEvents.clear();
+    }
+    tasteShared->editsCollected.store (0, std::memory_order_relaxed);
+    tasteShared->editsTrained.store (0, std::memory_order_relaxed);
+    tasteShared->adapterActive.store (false, std::memory_order_relaxed);
+    if (engine::TasteTracker::isLoopbackUrl (localTarget))
+    {
+        auto shared = tasteShared;
+        engineClient.deleteTasteLog (localTarget, [shared] (const engine::TasteStatsInfo& info)
+        {
+            if (! info.ok)
+                return;
+            shared->editsCollected.store (info.editsCollected, std::memory_order_relaxed);
+            shared->editsTrained.store (info.editsTrained, std::memory_order_relaxed);
+            shared->adapterActive.store (info.adapterActive, std::memory_order_relaxed);
+            shared->dirty.store (true, std::memory_order_release);
+        });
     }
     notifyUiChanged();
 }
@@ -1463,9 +1678,11 @@ bool SemantiFXAudioProcessor::launchAnalysisRequest (const std::string& prompt, 
     std::string targetUrl;
     bool allowFallback = false;
     std::uint64_t previousAttempt = 0;
+    std::optional<engine::TasteEvent> pendingTasteEv;
 
     {
         std::lock_guard<std::mutex> lock (modelMutex);
+        pendingTasteEv = tasteTracker.onNewPromptSubmitted (prompt, mode, currentEpochMillis());
         if (editorModel.getActiveRequest().active)
             previousAttempt = editorModel.getActiveRequest().attemptId;
 
@@ -1499,7 +1716,11 @@ bool SemantiFXAudioProcessor::launchAnalysisRequest (const std::string& prompt, 
             editorModel.setEngineStatus (engine::EngineStatus::Connecting, targetUrl);
             req = editorModel.beginRequest (prompt, mode, snap->snapshotId, "Local");
         }
+        activeRequestTargetUrl = targetUrl;
     }
+
+    if (pendingTasteEv.has_value())
+        dispatchTasteEvent (*pendingTasteEv);
 
     if (previousAttempt != 0)
         engineClient.cancelAnalysis (previousAttempt);
@@ -1576,7 +1797,8 @@ void SemantiFXAudioProcessor::dispatchToEndpoint (const engine::ActiveRequest& r
         }
     };
 
-    cbs.onFinal = [this, alive, baseChainCopy] (std::uint64_t attemptId, const std::string& payload)
+    const bool exploreActive = options.explore > 0.05f;
+    cbs.onFinal = [this, alive, baseChainCopy, targetUrl, exploreActive] (std::uint64_t attemptId, const std::string& payload)
     {
         if (! alive->load (std::memory_order_acquire))
             return;
@@ -1590,13 +1812,26 @@ void SemantiFXAudioProcessor::dispatchToEndpoint (const engine::ActiveRequest& r
             auto meta = parsed.meta;
             if (meta.qwenUsed)
                 meta.engineBadge = "Server+Qwen";
+            const auto preSuggestion = editorModel.committedState();
+            const auto nowMs = currentEpochMillis();
             accepted = editorModel.acceptFinal (attemptId, parsed.requestId, parsed.captureId,
                                                 parsed.baseRevision, parsed.chain, meta,
-                                                currentEpochMillis());
+                                                nowMs);
             if (accepted)
             {
                 editorModel.setEngineStatus (engine::EngineStatus::Ready, meta.source);
                 audible = editorModel.audibleState();
+                tasteTracker.onPreviewFinalArrived (
+                    parsed.requestId,
+                    parsed.captureId,
+                    meta.feedbackToken,
+                    targetUrl,
+                    editorModel.getPreviewMeta().prompt,
+                    editorModel.getPreviewMeta().mode,
+                    exploreActive,
+                    preSuggestion,
+                    parsed.chain,
+                    nowMs);
             }
         }
         if (accepted)

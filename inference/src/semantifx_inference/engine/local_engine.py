@@ -19,7 +19,13 @@ from ..ml.param_codec import (
     chain_distance,
     normalize_chain_params,
 )
+from ..ml.taste_store import (
+    compact_float_list,
+    compute_schema_fingerprint,
+    default_taste_adapter_path,
+)
 from .acceptance import (
+    acoustic_sanity_penalty,
     compute_ab_makeup_db,
     extract_loudest_window_with_bounds,
     score_candidates_independent,
@@ -117,6 +123,9 @@ class LocalEngine:
         fx_turbo_path: Optional[str | Path] = None,
         local_files_only: bool = True,
         cache_capacity: int = 32,
+        taste_adapter_path: Optional[str | Path] = None,
+        taste_strength: float = 1.0,
+        load_personal_taste: bool = True,
     ) -> None:
         self.device = select_device(device)
         self.prior_device = torch.device("cpu") if self.device.type == "mps" else self.device
@@ -125,7 +134,11 @@ class LocalEngine:
         self.clap_dir = clap_dir
         self.prior_path = prior_path
         self.turbo_path = turbo_path
+        self.taste_adapter_path = (
+            Path(taste_adapter_path) if taste_adapter_path is not None else default_taste_adapter_path()
+        )
         adapter = clap_dir if (clap_dir / "fx_clap_adapter.pt").exists() else None
+        self.fx_clap_fingerprint = self._compute_clap_fingerprint(adapter)
         self.fx_clap = FXClapModel.from_pretrained(
             adapter_dir=adapter,
             device=self.device,
@@ -140,11 +153,14 @@ class LocalEngine:
         if turbo_path.exists():
             self.turbo = FXTurboNet.load_checkpoint(turbo_path, map_location=self.prior_device)
             self.turbo.eval()
+            if load_personal_taste and self.taste_adapter_path.exists():
+                self.turbo.load_taste_adapter(self.taste_adapter_path, strength=taste_strength)
         self._dry_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
         self._cache_capacity = int(cache_capacity)
         with torch.no_grad():
             dummy_txt = self.fx_clap.encode_text("warm studio tone", normalize=True)
-            dummy_stats = torch.zeros((1, 10), device=self.prior_device, dtype=torch.float32)
+            stats_dim = self.turbo.stats_dim if self.turbo is not None else 10
+            dummy_stats = torch.zeros((1, stats_dim), device=self.prior_device, dtype=torch.float32)
             self.prior.predict_instant(dummy_txt, dummy_txt, dummy_stats)
             if self.turbo is not None:
                 dummy_cnt = torch.zeros((1, NUM_EFFECT_TYPES), device=self.prior_device, dtype=torch.float32)
@@ -158,6 +174,59 @@ class LocalEngine:
                 [{"effect_type": eff, "parameters": {}} for eff in EFFECT_ORDER],
                 fast=True,
             )
+
+    @staticmethod
+    def _compute_clap_fingerprint(adapter_dir: Optional[Path]) -> str:
+        if adapter_dir is None:
+            return "vanilla"
+        pt = adapter_dir / "fx_clap_adapter.pt"
+        if not pt.exists():
+            return "vanilla"
+        try:
+            st = pt.stat()
+            raw = ("%s:%d:%d" % (pt.name, st.st_size, st.st_mtime_ns)).encode("utf-8")
+            return hashlib.sha256(raw).hexdigest()[:16]
+        except OSError:
+            return "vanilla"
+
+    @staticmethod
+    def _parse_candidate_index(source: str) -> int:
+        if source.startswith("turbo_k"):
+            parts = source.rsplit("_", 1)
+            if len(parts) == 2 and parts[1].isdigit():
+                return int(parts[1])
+        return 0
+
+    def _build_taste_context(
+        self,
+        dry_feats: Mapping[str, Any],
+        text_emb: torch.Tensor,
+        seed_chain: Sequence[Mapping[str, Any]],
+        suggested_chain: Sequence[Mapping[str, Any]],
+        source: str,
+        prompt: str,
+        mode: str,
+    ) -> Dict[str, Any]:
+        turbo_fp = self.turbo.base_fingerprint() if self.turbo is not None else ""
+        adapter_id = ""
+        if self.turbo is not None and self.turbo.has_active_taste_adapter():
+            adapter_id = str(self.turbo.taste_adapter_meta.get("adapter_id", ""))
+        return {
+            "prompt": str(prompt),
+            "mode": str(mode),
+            "source": str(source),
+            "candidate_index": self._parse_candidate_index(str(source)),
+            "adapter_id": adapter_id,
+            "base_turbo_fingerprint": turbo_fp,
+            "fx_clap_fingerprint": self.fx_clap_fingerprint,
+            "schema_fingerprint": compute_schema_fingerprint(),
+            "dry_stats": compact_float_list(dry_feats["dry_stats"]),
+            "dry_fx_emb": compact_float_list(dry_feats["dry_fx_emb"]),
+            "dry_van_emb": compact_float_list(dry_feats["dry_vanilla_emb"]),
+            "text_emb": compact_float_list(text_emb),
+            "seed_chain": normalize_chain_params(seed_chain) if seed_chain else [],
+            "suggested_chain": normalize_chain_params(suggested_chain) if suggested_chain else [],
+        }
 
     def _audio_cache_key(self, audio: torch.Tensor, capture_id: Optional[str]) -> str:
         if capture_id:
@@ -220,6 +289,7 @@ class LocalEngine:
         avoid_chains: Optional[Sequence[Sequence[Mapping[str, Any]]]] = None,
         event_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        include_taste_context: bool = False,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         exp_val = max(0.0, min(1.0, float(explore)))
@@ -302,13 +372,38 @@ class LocalEngine:
                 if mode == "shape" and turbo_cands:
                     turbo_instant_chain = normalize_chain_params(turbo_cands[0])
 
+        taste_active = self.turbo is not None and self.turbo.has_active_taste_adapter()
         preview_chain = turbo_instant_chain if turbo_instant_chain is not None else seed_chain
-        need_preview_render = (event_cb is not None) or (not optimize) or (refine_steps <= 0) or (not seed_chain)
+        returning_instant = (not optimize) or (refine_steps <= 0) or (not seed_chain)
+        need_preview_render = (event_cb is not None) or returning_instant
         preview_ab_db = 0.0
         if need_preview_render:
             with torch.no_grad():
                 short_win = window[..., : min(int(window.shape[-1]), int(sr))]
                 preview_wet = render_chain(short_win, sr, preview_chain, fast=True) if preview_chain else short_win
+                if taste_active and turbo_instant_chain is not None:
+                    san_pen, _san_issues = acoustic_sanity_penalty(
+                        short_win,
+                        preview_wet,
+                        sr=sr,
+                        dry_corr=dry_feats["dry_corr"],
+                        peak_limit=0.99,
+                    )
+                    if san_pen > 0.0 and self.turbo is not None:
+                        base_cands, base_scores = self.turbo.refine_seed_chains(
+                            z_text=text_emb,
+                            z_dry_fx=dry_feats["dry_fx_emb"],
+                            z_dry_van=dry_feats["dry_vanilla_emb"],
+                            dry_stats=dry_feats["dry_stats"],
+                            seed_chains=[seed_chain],
+                            top_k_per_seed=1,
+                            taste_strength_override=0.0,
+                        )
+                        if base_cands:
+                            turbo_instant_chain = normalize_chain_params(base_cands[0])
+                            turbo_scores = base_scores
+                            preview_chain = turbo_instant_chain
+                            preview_wet = render_chain(short_win, sr, preview_chain, fast=True)
                 preview_ab_db = compute_ab_makeup_db(short_win, preview_wet)
         preview_ms = (time.perf_counter() - t0) * 1000.0
         preview_note = build_engineer_note(
@@ -337,7 +432,7 @@ class LocalEngine:
         if not optimize or refine_steps <= 0 or not seed_chain or (cancel_check is not None and cancel_check()):
             if turbo_instant_chain is not None:
                 total_ms = (time.perf_counter() - t0) * 1000.0
-                return {
+                out_res: Dict[str, Any] = {
                     "chain": turbo_instant_chain,
                     "ab_makeup_db": preview_ab_db,
                     "engineer_note": preview_note,
@@ -354,6 +449,17 @@ class LocalEngine:
                     "latency_ms": total_ms,
                     **prior_pred_extra,
                 }
+                if include_taste_context:
+                    out_res["taste_context"] = self._build_taste_context(
+                        dry_feats=dry_feats,
+                        text_emb=text_emb,
+                        seed_chain=seed_chain,
+                        suggested_chain=turbo_instant_chain,
+                        source="turbo_instant",
+                        prompt=prompt,
+                        mode=mode,
+                    )
+                return out_res
             if event_cb is not None:
                 event_cb({"type": "stage", "stage": "ranking"})
             eval_cands: List[Tuple[str, List[Dict[str, Any]]]] = [(preview_source, normalize_chain_params(seed_chain))]
@@ -372,7 +478,7 @@ class LocalEngine:
             )
             win = scored["winner"]
             total_ms = (time.perf_counter() - t0) * 1000.0
-            return {
+            out_seed: Dict[str, Any] = {
                 "chain": win["chain"],
                 "ab_makeup_db": win["ab_makeup_db"],
                 "engineer_note": preview_note,
@@ -392,6 +498,17 @@ class LocalEngine:
                 "latency_ms": total_ms,
                 **prior_pred_extra,
             }
+            if include_taste_context:
+                out_seed["taste_context"] = self._build_taste_context(
+                    dry_feats=dry_feats,
+                    text_emb=text_emb,
+                    seed_chain=seed_chain,
+                    suggested_chain=win["chain"],
+                    source=win["source"],
+                    prompt=prompt,
+                    mode=mode,
+                )
+            return out_seed
 
         def _prog(step: int, total: int, best_cos: float) -> None:
             if event_cb is not None:
@@ -420,19 +537,21 @@ class LocalEngine:
                 candidates.append(("turbo_k%d_%d" % (turbo_k, idx_t), normalize_chain_params(proj)))
             if event_cb is not None:
                 event_cb({"type": "stage", "stage": "ranking"})
+            taste_margin = -0.03 * min(1.0, float(self.turbo.taste_strength)) if taste_active else 0.0
             scored = score_candidates_independent(
                 fx_clap=self.fx_clap,
                 dry_audio=window,
                 text_emb=text_emb,
                 candidates=candidates,
                 sr=sr,
-                accept_margin=0.0,
+                accept_margin=taste_margin,
                 explore=exp_val,
                 avoid_chains=avoid_list,
                 dry_fx_emb=dry_feats["dry_fx_emb"],
                 dry_mel=dry_feats["dry_mel"],
                 dry_corr=dry_feats["dry_corr"],
                 fast_dsp=True,
+                peak_limit=0.99 if taste_active else 1.5,
             )
             win = scored["winner"]
             accepted_opt = bool(scored["accepted_optimization"])
@@ -484,6 +603,7 @@ class LocalEngine:
                         dry_corr=dry_feats["dry_corr"],
                         fast_dsp=True,
                         two_stage_mps=False,
+                        peak_limit=0.99 if taste_active else 1.5,
                     )
                     cand_p = rescored["candidates"][1]
                     cand_base = rescored["candidates"][0]
@@ -510,7 +630,7 @@ class LocalEngine:
                 intent_hint=intent_hint,
                 ab_makeup_db=win["ab_makeup_db"],
             )
-            return {
+            out_turbo: Dict[str, Any] = {
                 "chain": win["chain"],
                 "ab_makeup_db": win["ab_makeup_db"],
                 "engineer_note": final_note,
@@ -532,6 +652,17 @@ class LocalEngine:
                 "latency_ms": total_ms,
                 **prior_pred_extra,
             }
+            if include_taste_context:
+                out_turbo["taste_context"] = self._build_taste_context(
+                    dry_feats=dry_feats,
+                    text_emb=text_emb,
+                    seed_chain=seed_chain,
+                    suggested_chain=win["chain"],
+                    source=win["source"],
+                    prompt=prompt,
+                    mode=mode,
+                )
+            return out_turbo
 
         if event_cb is not None:
             event_cb({"type": "stage", "stage": "optimizing"})
@@ -584,7 +715,7 @@ class LocalEngine:
             intent_hint=intent_hint,
             ab_makeup_db=win["ab_makeup_db"],
         )
-        return {
+        out_fallback: Dict[str, Any] = {
             "chain": win["chain"],
             "ab_makeup_db": win["ab_makeup_db"],
             "engineer_note": final_note,
@@ -605,3 +736,14 @@ class LocalEngine:
             "latency_ms": total_ms,
             **prior_pred_extra,
         }
+        if include_taste_context:
+            out_fallback["taste_context"] = self._build_taste_context(
+                dry_feats=dry_feats,
+                text_emb=text_emb,
+                seed_chain=seed_chain,
+                suggested_chain=win["chain"],
+                source=win["source"],
+                prompt=prompt,
+                mode=mode,
+            )
+        return out_fallback

@@ -32,6 +32,16 @@ struct AnalyzeRequest
     std::vector<ChainState> avoidChains;
 };
 
+struct TasteStatsInfo
+{
+    bool ok { false };
+    bool stored { false };
+    int editsCollected { 0 };
+    int editsTrained { 0 };
+    bool adapterActive { false };
+    bool loggingEnabled { true };
+};
+
 struct StreamCallbacks
 {
     std::function<void (std::uint64_t attemptId, const std::string& requestId, const std::string& stage)> onStage;
@@ -62,6 +72,17 @@ public:
 
     void cancelAnalysis (std::uint64_t attemptId);
     void cancelAll();
+
+    void postTasteFeedback (const std::string& baseUrl,
+                            const std::string& jsonBody,
+                            std::function<void (const TasteStatsInfo&)> callback = {});
+    void getTasteStats (const std::string& baseUrl,
+                        std::function<void (const TasteStatsInfo&)> callback);
+    void putTastePreferences (const std::string& baseUrl,
+                              bool loggingEnabled,
+                              std::function<void (const TasteStatsInfo&)> callback = {});
+    void deleteTasteLog (const std::string& baseUrl,
+                         std::function<void (const TasteStatsInfo&)> callback = {});
 
     bool ensureLocalWorkerRunning (const std::string& localUrl = "http://127.0.0.1:8421");
 

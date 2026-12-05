@@ -68,6 +68,10 @@ bool UiContext::refresh (bool force)
     s.explore = processor.getExplore();
     s.deepPolish = processor.getDeepPolish();
     s.captureEpoch = processor.getCaptureSourceEpoch();
+    s.tasteLoggingEnabled = processor.isTasteLoggingEnabled();
+    s.tasteEditsCollected = processor.getTasteEditsCollected();
+    s.tasteEditsTrained = processor.getTasteEditsTrained();
+    s.tasteAdapterActive = processor.isTasteAdapterActive();
     s.abDry = processor.isAbDry();
     s.limiterEnabled = processor.isLimiterEnabled();
     s.limiterCeilingDb = processor.getLimiterCeilingDb();

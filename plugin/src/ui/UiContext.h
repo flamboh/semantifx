@@ -32,6 +32,10 @@ struct UiState
     float explore { 0.0f };
     bool deepPolish { true };
     std::uint64_t captureEpoch { 0 };
+    bool tasteLoggingEnabled { true };
+    int tasteEditsCollected { 0 };
+    int tasteEditsTrained { 0 };
+    bool tasteAdapterActive { false };
     bool abDry { false };
     bool limiterEnabled { true };
     float limiterCeilingDb { -1.0f };

@@ -48,6 +48,25 @@ class AnalyzeResponseV2(BaseModel):
     latency_ms: float
     qwen_used: bool = False
     qwen_latency_ms: Optional[float] = None
+    feedback_token: str = ""
+
+
+class TasteFeedbackRequest(BaseModel):
+    feedback_token: str = Field(default="", max_length=128)
+    request_id: str = Field(default="", max_length=128)
+    capture_id: str = Field(default="", max_length=64)
+    prompt: str = Field(default="", max_length=512)
+    mode: Literal["shape", "refine"] = Field(default="shape")
+    explore: bool = Field(default=False)
+    suggested_chain: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
+    settled_chain: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
+    signal_type: Literal["settled_edit", "accepted_as_is", "rejected_preview"]
+    dwell_s: float = Field(default=0.0, ge=0.0, le=86400.0)
+    edit_delta_l2: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+
+
+class TastePreferencesRequest(BaseModel):
+    taste_logging_enabled: bool
 
 
 def decode_audio_payload(

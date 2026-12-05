@@ -100,7 +100,8 @@ class StudioServerEngine:
         self._cache_capacity = int(cache_capacity)
         with torch.no_grad():
             dummy_txt = self.fx_clap.encode_text("warm studio tone", normalize=True)
-            dummy_stats = torch.zeros((1, 10), device=prior_dev, dtype=torch.float32)
+            stats_dim = self.turbo.stats_dim if self.turbo is not None else 10
+            dummy_stats = torch.zeros((1, stats_dim), device=prior_dev, dtype=torch.float32)
             self.prior.predict_instant(dummy_txt, dummy_txt, dummy_stats)
             if self.turbo is not None:
                 dummy_cnt = torch.zeros((1, NUM_EFFECT_TYPES), device=prior_dev, dtype=torch.float32)
