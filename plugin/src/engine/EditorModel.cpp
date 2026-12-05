@@ -734,6 +734,8 @@ ParsedAnalyzeResponse EditorModel::parseAnalyzeResponseJson (std::string_view js
             out.meta.qwenIntent = root.at ("qwen_intent").asString();
         if (root.contains ("source") && root.at ("source").isString())
             out.meta.source = root.at ("source").asString();
+        if (root.contains ("feedback_token") && root.at ("feedback_token").isString())
+            out.meta.feedbackToken = root.at ("feedback_token").asString();
         if (root.contains ("mode") && root.at ("mode").isString())
             out.meta.mode = root.at ("mode").asString();
         if (root.contains ("accepted_optimization") && root.at ("accepted_optimization").isBool())

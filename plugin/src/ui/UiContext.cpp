@@ -65,6 +65,10 @@ bool UiContext::refresh (bool force)
     s.serverUrl = processor.getServerUrl();
     s.uploadConsent = processor.getUploadConsent();
     s.fallbackToLocal = processor.getFallbackToLocal();
+    s.tasteLoggingEnabled = processor.isTasteLoggingEnabled();
+    s.tasteEditsCollected = processor.getTasteEditsCollected();
+    s.tasteEditsTrained = processor.getTasteEditsTrained();
+    s.tasteAdapterActive = processor.isTasteAdapterActive();
     s.abDry = processor.isAbDry();
     s.limiterEnabled = processor.isLimiterEnabled();
     s.limiterCeilingDb = processor.getLimiterCeilingDb();

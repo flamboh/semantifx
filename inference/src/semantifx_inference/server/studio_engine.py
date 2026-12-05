@@ -26,7 +26,7 @@ from ..ml.clap_frontend import CLAP_SAMPLE_RATE, audio_stats_to_vector, extract_
 from ..ml.fx_clap import FXClapModel
 from ..ml.fx_prior import FXPriorNet
 from ..ml.fx_turbo import FXTurboNet
-from ..ml.param_codec import normalize_chain_params
+from ..ml.param_codec import NUM_EFFECT_TYPES, PARAM_DIM, normalize_chain_params
 from .qwen_planner import QwenAudioPlanner, apply_qwen_plan_to_chain
 
 
@@ -94,11 +94,12 @@ class StudioServerEngine:
         self._cache_capacity = int(cache_capacity)
         with torch.no_grad():
             dummy_txt = self.fx_clap.encode_text("warm studio tone", normalize=True)
-            dummy_stats = torch.zeros((1, 10), device=prior_dev, dtype=torch.float32)
+            stats_dim = self.turbo.stats_dim if self.turbo is not None else 10
+            dummy_stats = torch.zeros((1, stats_dim), device=prior_dev, dtype=torch.float32)
             self.prior.predict_instant(dummy_txt, dummy_txt, dummy_stats)
             if self.turbo is not None:
-                dummy_mh = torch.zeros((1, 7), device=prior_dev, dtype=torch.float32)
-                dummy_u = torch.full((1, 54), 0.5, device=prior_dev, dtype=torch.float32)
+                dummy_mh = torch.zeros((1, NUM_EFFECT_TYPES), device=prior_dev, dtype=torch.float32)
+                dummy_u = torch.full((1, PARAM_DIM), 0.5, device=prior_dev, dtype=torch.float32)
                 self.turbo(dummy_txt, dummy_txt, dummy_txt, dummy_stats, dummy_mh, dummy_u)
             _get_reverb_basis(CLAP_SAMPLE_RATE, self.dsp_device, torch.float32)
             dummy_wav = torch.zeros((1, 2, 1024), device=self.dsp_device, dtype=torch.float32)

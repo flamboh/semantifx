@@ -83,6 +83,7 @@ def acoustic_sanity_penalty(
     wet: torch.Tensor,
     sr: int = CLAP_SAMPLE_RATE,
     dry_corr: Optional[float] = None,
+    peak_limit: float = 1.5,
 ) -> Tuple[float, List[str]]:
     _ = sr
     issues: List[str] = []
@@ -90,8 +91,8 @@ def acoustic_sanity_penalty(
     if not torch.isfinite(wet).all():
         return 10.0, ["non_finite_output"]
     peak = float(wet.abs().max().item())
-    if peak > 1.5:
-        penalty += 0.25 * min(4.0, peak - 1.5)
+    if peak > peak_limit:
+        penalty += 0.25 * min(4.0, peak - peak_limit)
         issues.append("excessive_peak")
 
     dry_rms = float(torch.sqrt(dry.float().square().mean() + 1e-12).item())
@@ -176,6 +177,7 @@ def _batch_acoustic_metrics(
     dry_corr: Optional[float] = None,
     silence_floor_dbfs: float = -60.0,
     max_abs_db: float = 18.0,
+    peak_limit: float = 1.5,
 ) -> Tuple[List[float], List[List[str]], List[float]]:
     k = wet_batch.shape[0]
     dry_f = dry.float()
@@ -204,8 +206,8 @@ def _batch_acoustic_metrics(
         penalty = 0.0
         issues: List[str] = []
         peak = float(peaks[i])
-        if peak > 1.5:
-            penalty += 0.25 * min(4.0, peak - 1.5)
+        if peak > peak_limit:
+            penalty += 0.25 * min(4.0, peak - peak_limit)
             issues.append("excessive_peak")
         w_rms = float(wet_rms_list[i])
         if dry_rms > 1e-3:
@@ -247,6 +249,7 @@ def score_candidates_independent(
     dry_corr: Optional[float] = None,
     fast_dsp: bool = True,
     two_stage_mps: Optional[bool] = None,
+    peak_limit: float = 1.5,
 ) -> Dict[str, Any]:
     if not candidates:
         raise ValueError("candidates must be non-empty")
@@ -264,7 +267,12 @@ def score_candidates_independent(
     k = len(candidates)
     chains_only = [ch for _src, ch in candidates]
     wet_batch = _batch_render_chains(dry, sr, chains_only, fast=fast_dsp)
-    penalties, issues_all, ab_dbs = _batch_acoustic_metrics(dry, wet_batch, dry_corr=dry_corr)
+    penalties, issues_all, ab_dbs = _batch_acoustic_metrics(
+        dry,
+        wet_batch,
+        dry_corr=dry_corr,
+        peak_limit=peak_limit,
+    )
 
     wet_clean = torch.nan_to_num(wet_batch, nan=0.0, posinf=1.5, neginf=-1.5)
     wet_clamped = torch.clamp(wet_clean, -1.5, 1.5)
@@ -314,6 +322,7 @@ def score_candidates_independent(
             for i in range(k)
         ]
 
+    fully_scored_indices = set(van_map.keys()) if use_two_stage else set(range(k))
     evaluated: List[Dict[str, Any]] = []
     for idx, (source_name, chain) in enumerate(candidates):
         evaluated.append(
@@ -329,19 +338,24 @@ def score_candidates_independent(
                 "ensemble_score": float(ensemble_list[idx]),
                 "ab_makeup_db": float(ab_dbs[idx]),
                 "is_unoptimized_seed": source_name in prior_sources,
+                "fully_scored": idx in fully_scored_indices,
             }
         )
 
     seed_items = [e for e in evaluated if e["is_unoptimized_seed"]]
     best_seed = max(seed_items, key=lambda x: x["ensemble_score"]) if seed_items else evaluated[0]
-    best_overall = max(evaluated, key=lambda x: x["ensemble_score"])
+    clean_opt_items = [
+        e
+        for e in evaluated
+        if (not e["is_unoptimized_seed"]) and e["fully_scored"] and e["sanity_penalty"] == 0.0
+    ]
+    best_clean_opt = max(clean_opt_items, key=lambda x: x["ensemble_score"]) if clean_opt_items else None
 
     if (
-        not best_overall["is_unoptimized_seed"]
-        and best_overall["sanity_penalty"] == 0.0
-        and best_overall["ensemble_score"] >= best_seed["ensemble_score"] + accept_margin
+        best_clean_opt is not None
+        and best_clean_opt["ensemble_score"] >= best_seed["ensemble_score"] + accept_margin
     ):
-        winner = best_overall
+        winner = best_clean_opt
         accepted_optimization = True
     else:
         winner = best_seed

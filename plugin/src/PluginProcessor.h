@@ -10,6 +10,7 @@
 #include "engine/ChainEngine.h"
 #include "engine/EditorModel.h"
 #include "engine/EngineClient.h"
+#include "engine/TasteTracker.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
@@ -132,6 +133,13 @@ public:
     void setUploadConsent (bool consent);
     bool getFallbackToLocal() const;
     void setFallbackToLocal (bool fallback);
+    bool isTasteLoggingEnabled() const noexcept;
+    void setTasteLoggingEnabled (bool enabled);
+    int getTasteEditsCollected() const noexcept;
+    int getTasteEditsTrained() const noexcept;
+    bool isTasteAdapterActive() const noexcept;
+    void refreshTasteStats();
+    void resetTasteLog();
     engine::EngineStatus getEngineStatus() const;
     std::string getStatusDetail() const;
     std::string getLastError() const;
@@ -192,6 +200,16 @@ private:
     void syncApvtsFromAudibleState (const engine::ChainState& state);
     void syncModelFromExternalApvts();
     void notifyUiChanged();
+    void dispatchTasteEvent (const engine::TasteEvent& event);
+
+    struct TasteSharedState
+    {
+        std::atomic<int> editsCollected { 0 };
+        std::atomic<int> editsTrained { 0 };
+        std::atomic<bool> adapterActive { false };
+        std::atomic<bool> loggingEnabled { true };
+        std::atomic<bool> dirty { false };
+    };
 
     juce::AudioProcessorValueTreeState apvts;
     juce::dsp::ConvolutionMessageQueue convolutionQueue { 64 };
@@ -232,13 +250,21 @@ private:
 
     mutable std::mutex modelMutex;
     engine::EditorModel editorModel;
+    engine::TasteTracker tasteTracker;
+    std::vector<engine::TasteEvent> pendingTasteEvents;
+    std::string activeRequestTargetUrl;
     engine::HealthInfo lastHealth;
     std::shared_ptr<std::atomic<bool>> aliveFlag { std::make_shared<std::atomic<bool>> (true) };
+    std::shared_ptr<TasteSharedState> tasteShared { std::make_shared<TasteSharedState>() };
 
     std::atomic<bool> suppressApvtsListener { false };
     std::atomic<bool> externalApvtsDirty { false };
     std::atomic<bool> abDryTarget { false };
     std::atomic<std::uint64_t> uiRevision { 1ull };
+    std::atomic<std::uint64_t> audioBlockCounter { 0ull };
+    std::atomic<bool> lastBlockWetActive { false };
+    std::uint64_t lastObservedAudioBlock { 0ull };
+    std::int64_t lastTimerTickMs { 0 };
     std::array<std::array<std::atomic<float>, engine::ChainState::kMaxParamsPerSlot>, slots::kSlotCount>
         apvtsShadowParams {};
     std::array<std::atomic<bool>, slots::kSlotCount> apvtsShadowBypass {};

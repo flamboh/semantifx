@@ -154,6 +154,21 @@ public:
         };
         addAndMakeVisible (tooltips);
 
+        tasteToggle.setToggleState (s.tasteLoggingEnabled, juce::dontSendNotification);
+        tasteToggle.onClick = [this]
+        {
+            ctx.processor.setTasteLoggingEnabled (tasteToggle.getToggleState());
+            ctx.refresh (true);
+        };
+        addAndMakeVisible (tasteToggle);
+
+        tasteResetButton.onClick = [this]
+        {
+            ctx.processor.resetTasteLog();
+            ctx.refresh (true);
+        };
+        addAndMakeVisible (tasteResetButton);
+
         audioButton.setLeadingGlyph (glyphs::speaker());
         audioButton.onClick = [this]
         {
@@ -165,11 +180,12 @@ public:
         if (s.standalone)
             addAndMakeVisible (audioButton);
 
-        for (auto* l : { &engineLabel, &appearanceLabel, &scaleLabel })
+        for (auto* l : { &engineLabel, &appearanceLabel, &scaleLabel, &tasteLabel })
             addAndMakeVisible (l);
 
         ctx.addListener (this);
-        setSize (312, s.standalone ? 398 : 354);
+        ctx.processor.refreshTasteStats();
+        setSize (312, s.standalone ? 498 : 454);
     }
 
     ~SettingsPopover() override
@@ -182,6 +198,7 @@ public:
         const auto& s = ctx.state();
         engineMode.setSelected (s.engineMode == engine::EngineMode::Server ? 1 : 0);
         consent.setToggleState (s.uploadConsent, juce::dontSendNotification);
+        tasteToggle.setToggleState (s.tasteLoggingEnabled, juce::dontSendNotification);
         appearance.setSelected (ctx.themeMode() == ThemeMode::Light ? 1 : 0);
         urlField.setColour (juce::TextEditor::backgroundColourId, pal().surfaceContainerHighest);
         urlField.setColour (juce::TextEditor::textColourId, pal().onSurface);
@@ -224,6 +241,16 @@ public:
         r.removeFromTop (12);
         tooltipArea = r.removeFromTop (32);
         tooltips.setBounds (tooltipArea.removeFromRight (44));
+        r.removeFromTop (14);
+        tasteDividerY = static_cast<float> (r.getY()) - 7.0f;
+        tasteLabel.setBounds (r.removeFromTop (20));
+        r.removeFromTop (4);
+        tasteToggleArea = r.removeFromTop (30);
+        tasteToggle.setBounds (tasteToggleArea.removeFromRight (44));
+        r.removeFromTop (4);
+        tasteStatsArea = r.removeFromTop (28);
+        tasteResetButton.setBounds (tasteStatsArea.removeFromRight (58));
+        tasteStatsArea.removeFromRight (8);
         r.removeFromTop (8);
         if (audioButton.isVisible())
             audioButton.setBounds (r.removeFromTop (34).withWidth (static_cast<int> (audioButton.idealWidth())));
@@ -248,6 +275,12 @@ public:
         drawText (g, "Send audio to server", consentArea.toFloat(), fonts::ui (12.5f), c.onSurface);
         drawHLine (g, dividerY, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
         drawText (g, "Tooltips", tooltipArea.toFloat(), fonts::ui (12.5f), c.onSurface);
+        drawHLine (g, tasteDividerY, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
+        drawText (g, "Learn from edits", tasteToggleArea.toFloat(), fonts::ui (12.5f), c.onSurface);
+        const int count = (s.tasteEditsTrained > 0) ? s.tasteEditsTrained : s.tasteEditsCollected;
+        const juce::String noun = (count == 1) ? " edit " : " edits ";
+        const juce::String verb = (s.tasteEditsTrained > 0) ? "learned" : "collected";
+        drawText (g, juce::String (count) + noun + verb, tasteStatsArea.toFloat(), fonts::ui (12.0f), c.onSurfaceVariant);
     }
 
 private:
@@ -263,6 +296,7 @@ private:
     SectionLabel engineLabel { "Engine" };
     SectionLabel appearanceLabel { "Appearance" };
     SectionLabel scaleLabel { "Interface scale" };
+    SectionLabel tasteLabel { "Personal taste" };
     PillSegments engineMode { juce::StringArray { "Local", "Server" } };
     juce::TextEditor urlField;
     TextPill testButton { "Test", TextPill::Style::outline };
@@ -270,11 +304,16 @@ private:
     PillSegments appearance { juce::StringArray { "Dark", "Light" } };
     PillSegments scale { juce::StringArray { "85%", "100%", "115%", "130%" } };
     SwitchToggle tooltips { "Tooltips" };
+    SwitchToggle tasteToggle { "Learn from edits" };
+    TextPill tasteResetButton { "Reset", TextPill::Style::outline };
     TextPill audioButton { juce::String::fromUTF8 ("Audio settings\xe2\x80\xa6"), TextPill::Style::outline };
     juce::Rectangle<int> statusArea;
     juce::Rectangle<int> consentArea;
     juce::Rectangle<int> tooltipArea;
+    juce::Rectangle<int> tasteToggleArea;
+    juce::Rectangle<int> tasteStatsArea;
     float dividerY { 0.0f };
+    float tasteDividerY { 0.0f };
 };
 
 class HistoryPopover final : public juce::Component

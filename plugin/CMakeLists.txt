@@ -25,6 +25,7 @@ set(SEMANTIFX_DSP_SOURCES
   src/dsp/EffectFactory.cpp
   src/engine/ChainEngine.cpp
   src/engine/EditorModel.cpp
+  src/engine/TasteTracker.cpp
 )
 
 add_library(semantifx_dsp STATIC ${SEMANTIFX_DSP_SOURCES})
@@ -41,6 +42,13 @@ if(NOT MSVC)
   target_compile_options(semantifx_slotpool_v2_tests PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME semantifx_slotpool_v2_tests COMMAND semantifx_slotpool_v2_tests)
+
+add_executable(semantifx_taste_tracker_tests tests/TasteTrackerTests.cpp)
+target_link_libraries(semantifx_taste_tracker_tests PRIVATE semantifx_dsp)
+if(NOT MSVC)
+  target_compile_options(semantifx_taste_tracker_tests PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME semantifx_taste_tracker_tests COMMAND semantifx_taste_tracker_tests)
 
 add_executable(semantifx_parity_v2_tests tests/ParityV2Tests.cpp)
 target_link_libraries(semantifx_parity_v2_tests PRIVATE semantifx_dsp)
@@ -117,6 +125,7 @@ if(NOT SEMANTIFX_DSP_ONLY)
     src/engine/AuditionPlayer.h
     src/engine/EngineClient.h
     src/engine/EditorModel.h
+    src/engine/TasteTracker.h
     src/generated/EffectParameters.h
     src/generated/DspConstants.h
   )

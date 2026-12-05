@@ -37,6 +37,7 @@ struct PreviewMeta
     std::string engineerNote;
     std::string qwenIntent;
     std::string source;
+    std::string feedbackToken;
     bool acceptedOptimization { false };
     bool qwenUsed { false };
     bool isFinal { false };

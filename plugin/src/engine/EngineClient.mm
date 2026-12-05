@@ -103,6 +103,33 @@ HealthInfo parseHealthJson (const std::string& body, double latencyMs)
     }
     return info;
 }
+
+TasteStatsInfo parseTasteStatsJson (const std::string& body)
+{
+    TasteStatsInfo info;
+    try
+    {
+        const auto root = json::parse (body);
+        if (! root.isObject())
+            return info;
+        info.ok = true;
+        if (root.contains ("stored") && root.at ("stored").isBool())
+            info.stored = root.at ("stored").asBool();
+        const auto& statsObj = (root.contains ("stats") && root.at ("stats").isObject()) ? root.at ("stats") : root;
+        if (statsObj.contains ("edits_collected") && statsObj.at ("edits_collected").isNumber())
+            info.editsCollected = static_cast<int> (statsObj.at ("edits_collected").asNumber());
+        if (statsObj.contains ("edits_trained") && statsObj.at ("edits_trained").isNumber())
+            info.editsTrained = static_cast<int> (statsObj.at ("edits_trained").asNumber());
+        if (statsObj.contains ("adapter_active") && statsObj.at ("adapter_active").isBool())
+            info.adapterActive = statsObj.at ("adapter_active").asBool();
+        if (statsObj.contains ("logging_enabled") && statsObj.at ("logging_enabled").isBool())
+            info.loggingEnabled = statsObj.at ("logging_enabled").asBool();
+    }
+    catch (const std::exception&)
+    {
+    }
+    return info;
+}
 }
 
 struct ActiveAttempt
@@ -576,6 +603,131 @@ void EngineClient::cancelAnalysis (std::uint64_t attemptId)
 void EngineClient::cancelAll()
 {
     impl->cancelAllLocked();
+}
+
+void EngineClient::postTasteFeedback (const std::string& baseUrl,
+                                      const std::string& jsonBody,
+                                      std::function<void (const TasteStatsInfo&)> callback)
+{
+    const std::string fullUrl = normalizeBaseUrl (baseUrl) + "/v2/taste/feedback";
+    NSURL* url = [NSURL URLWithString:stdToNsString (fullUrl)];
+    if (url == nil)
+        return;
+    NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = [NSData dataWithBytes:jsonBody.data() length:jsonBody.size()];
+    auto aliveFlag = impl->alive;
+    NSURLSessionDataTask* task = [impl->healthSession dataTaskWithRequest:req
+                                                        completionHandler:^(NSData* data, NSURLResponse* response, NSError* error)
+    {
+        if (! aliveFlag->load (std::memory_order_acquire) || ! callback)
+            return;
+        if (error != nil)
+            return;
+        NSHTTPURLResponse* httpResp = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? (NSHTTPURLResponse*) response
+            : nil;
+        const NSInteger code = httpResp != nil ? httpResp.statusCode : 0;
+        if (code < 200 || code >= 300 || data == nil || data.length == 0)
+            return;
+        std::string body (static_cast<const char*> (data.bytes), static_cast<std::size_t> (data.length));
+        callback (parseTasteStatsJson (body));
+    }];
+    [task resume];
+}
+
+void EngineClient::getTasteStats (const std::string& baseUrl,
+                                  std::function<void (const TasteStatsInfo&)> callback)
+{
+    if (! callback)
+        return;
+    const std::string fullUrl = normalizeBaseUrl (baseUrl) + "/v2/taste/stats";
+    NSURL* url = [NSURL URLWithString:stdToNsString (fullUrl)];
+    if (url == nil)
+        return;
+    NSURLRequest* req = [NSURLRequest requestWithURL:url];
+    auto aliveFlag = impl->alive;
+    NSURLSessionDataTask* task = [impl->healthSession dataTaskWithRequest:req
+                                                        completionHandler:^(NSData* data, NSURLResponse* response, NSError* error)
+    {
+        if (! aliveFlag->load (std::memory_order_acquire))
+            return;
+        if (error != nil)
+            return;
+        NSHTTPURLResponse* httpResp = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? (NSHTTPURLResponse*) response
+            : nil;
+        const NSInteger code = httpResp != nil ? httpResp.statusCode : 0;
+        if (code < 200 || code >= 300 || data == nil || data.length == 0)
+            return;
+        std::string body (static_cast<const char*> (data.bytes), static_cast<std::size_t> (data.length));
+        callback (parseTasteStatsJson (body));
+    }];
+    [task resume];
+}
+
+void EngineClient::putTastePreferences (const std::string& baseUrl,
+                                        bool loggingEnabled,
+                                        std::function<void (const TasteStatsInfo&)> callback)
+{
+    const std::string fullUrl = normalizeBaseUrl (baseUrl) + "/v2/taste/preferences";
+    NSURL* url = [NSURL URLWithString:stdToNsString (fullUrl)];
+    if (url == nil)
+        return;
+    const std::string bodyJson = std::string ("{\"taste_logging_enabled\":")
+        + (loggingEnabled ? "true}" : "false}");
+    NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"PUT";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = [NSData dataWithBytes:bodyJson.data() length:bodyJson.size()];
+    auto aliveFlag = impl->alive;
+    NSURLSessionDataTask* task = [impl->healthSession dataTaskWithRequest:req
+                                                        completionHandler:^(NSData* data, NSURLResponse* response, NSError* error)
+    {
+        if (! aliveFlag->load (std::memory_order_acquire) || ! callback)
+            return;
+        if (error != nil)
+            return;
+        NSHTTPURLResponse* httpResp = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? (NSHTTPURLResponse*) response
+            : nil;
+        const NSInteger code = httpResp != nil ? httpResp.statusCode : 0;
+        if (code < 200 || code >= 300 || data == nil || data.length == 0)
+            return;
+        std::string body (static_cast<const char*> (data.bytes), static_cast<std::size_t> (data.length));
+        callback (parseTasteStatsJson (body));
+    }];
+    [task resume];
+}
+
+void EngineClient::deleteTasteLog (const std::string& baseUrl,
+                                   std::function<void (const TasteStatsInfo&)> callback)
+{
+    const std::string fullUrl = normalizeBaseUrl (baseUrl) + "/v2/taste/log";
+    NSURL* url = [NSURL URLWithString:stdToNsString (fullUrl)];
+    if (url == nil)
+        return;
+    NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"DELETE";
+    auto aliveFlag = impl->alive;
+    NSURLSessionDataTask* task = [impl->healthSession dataTaskWithRequest:req
+                                                        completionHandler:^(NSData* data, NSURLResponse* response, NSError* error)
+    {
+        if (! aliveFlag->load (std::memory_order_acquire) || ! callback)
+            return;
+        if (error != nil)
+            return;
+        NSHTTPURLResponse* httpResp = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? (NSHTTPURLResponse*) response
+            : nil;
+        const NSInteger code = httpResp != nil ? httpResp.statusCode : 0;
+        if (code < 200 || code >= 300 || data == nil || data.length == 0)
+            return;
+        std::string body (static_cast<const char*> (data.bytes), static_cast<std::size_t> (data.length));
+        callback (parseTasteStatsJson (body));
+    }];
+    [task resume];
 }
 
 bool EngineClient::ensureLocalWorkerRunning (const std::string& localUrl)

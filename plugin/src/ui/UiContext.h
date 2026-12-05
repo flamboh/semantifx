@@ -29,6 +29,10 @@ struct UiState
     std::string serverUrl;
     bool uploadConsent { false };
     bool fallbackToLocal { true };
+    bool tasteLoggingEnabled { true };
+    int tasteEditsCollected { 0 };
+    int tasteEditsTrained { 0 };
+    bool tasteAdapterActive { false };
     bool abDry { false };
     bool limiterEnabled { true };
     float limiterCeilingDb { -1.0f };
