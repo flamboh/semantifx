@@ -56,9 +56,10 @@ private:
     PillSegments characterPill { juce::StringArray { "Chorus", "Flanger", "Tape" } };
     PillSegments delayModePill { juce::StringArray { "Stereo", "Ping-pong" } };
     PillSegments syncPill { juce::StringArray { "Free", "Sync" } };
+    PillSegments resonatorPill { juce::StringArray { "String", "Formant", "Bell" } };
     std::vector<std::unique_ptr<RingKnob>> rings;
     std::vector<int> ringParams;
     std::vector<std::unique_ptr<TextPill>> starters;
-    std::array<bool, 14> focusSeeded {};
+    std::array<bool, slots::kSlotCount> focusSeeded {};
 };
 }

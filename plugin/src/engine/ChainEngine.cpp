@@ -32,7 +32,7 @@ void ChainEngine::prepare (double sampleRate, int maxBlockSize)
             effect->prepare (currentSampleRate, currentMaxBlockSize);
     limiter.prepare (currentSampleRate);
     latencyPad.reset();
-    previousPacked = 0ull;
+    previousPacked = {};
     previousActive.fill (false);
     snapAll();
 }
@@ -57,7 +57,7 @@ slots::Composition ChainEngine::getComposition() const
     return atomicComposition.load();
 }
 
-std::uint64_t ChainEngine::getPackedComposition() const noexcept
+slots::PackedComposition ChainEngine::getPackedComposition() const noexcept
 {
     return atomicComposition.loadPacked();
 }
@@ -183,6 +183,7 @@ void ChainEngine::snapAll()
     }
 
     const auto packed = atomicComposition.loadPacked();
+    previousPacked = packed;
     std::array<int, slots::kMaxChainLength> chainSlots {};
     const int chainLen = slots::unpackSlotIndices (packed, chainSlots);
     int activeLatency = 0;
@@ -228,7 +229,8 @@ void ChainEngine::process (float* const* channels, int numChannels, int numSampl
     if (channelCount == 0 || numSamples <= 0)
         return;
 
-    const auto packed = atomicComposition.loadPacked();
+    slots::PackedComposition packed = previousPacked;
+    atomicComposition.tryLoadPacked (packed);
     std::array<int, slots::kMaxChainLength> chainSlots {};
     const int chainLen = slots::unpackSlotIndices (packed, chainSlots);
     const float amt = amount.load (std::memory_order_acquire);

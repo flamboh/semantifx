@@ -77,6 +77,16 @@ public:
         uiContext.notifyLocalChange();
     }
 
+    void rememberTake()
+    {
+        editor->getUiContext().rememberTakeForTesting();
+    }
+
+    void setExplore (int index)
+    {
+        editor->getUiContext().setExploreIndex (index);
+    }
+
     void select (int slot)
     {
         editor->getUiContext().selectSlot (slot);
@@ -182,6 +192,76 @@ ChainBuilder baseChain (int& filter, int& eq, int& saturation, int& compressor, 
     return b;
 }
 
+struct CreativeChain
+{
+    ChainBuilder builder;
+    int filter { 0 };
+    int saturation { 0 };
+    int crusher { 0 };
+    int tremolo { 0 };
+    int resonator { 0 };
+    int shifter { 0 };
+    int delay { 0 };
+    int reverb { 0 };
+};
+
+CreativeChain creativeChain (const engine::ChainState& seed)
+{
+    CreativeChain c;
+    auto& b = c.builder;
+    b.state = seed;
+    b.state.composition.items.clear();
+    c.filter = b.add (0);
+    c.saturation = b.add (2);
+    c.crusher = b.add (7);
+    c.tremolo = b.add (8);
+    c.resonator = b.add (9);
+    c.shifter = b.add (10);
+    c.delay = b.add (5);
+    c.reverb = b.add (6);
+
+    b.set (c.filter, 0, 140.0f);
+    b.set (c.filter, 1, 0.7f);
+    b.set (c.filter, 2, 9800.0f);
+    b.set (c.filter, 3, 0.8f);
+
+    b.set (c.crusher, 0, 5.0f);
+    b.set (c.crusher, 1, 9.0f);
+    b.set (c.crusher, 2, 0.22f);
+    b.set (c.crusher, 3, 7200.0f);
+    b.set (c.crusher, 4, 0.82f);
+
+    b.set (c.tremolo, 0, 2.6f);
+    b.set (c.tremolo, 1, 0.72f);
+    b.set (c.tremolo, 2, 0.48f);
+    b.set (c.tremolo, 3, 90.0f);
+    b.set (c.tremolo, 4, 0.42f);
+
+    b.set (c.resonator, 0, 196.0f);
+    b.set (c.resonator, 1, 0.5f);
+    b.set (c.resonator, 2, 0.72f);
+    b.set (c.resonator, 3, 0.6f);
+    b.set (c.resonator, 4, 0.45f);
+    b.set (c.resonator, 5, 0.6f);
+
+    b.set (c.shifter, 0, 140.0f);
+    b.set (c.shifter, 1, 14.0f);
+    b.set (c.shifter, 2, 0.42f);
+    b.set (c.shifter, 3, 9000.0f);
+    b.set (c.shifter, 4, 0.62f);
+
+    b.set (c.delay, 0, 280.0f);
+    b.set (c.delay, 1, 0.35f);
+    b.set (c.delay, 2, 1.0f);
+    b.set (c.delay, 3, 5200.0f);
+    b.set (c.delay, 4, 220.0f);
+    b.set (c.delay, 5, 0.2f);
+    return c;
+}
+
+const juce::String kCreativePrompt ("crunchy lo-fi robot choir in a broken radio");
+const std::string kCreativeNote = "Crush to 5 bit at 9x, tremolo chop at 2.6 Hz, formant resonance at 196 Hz, shift up 140 Hz with 42% feedback.";
+
 const juce::String kPrompt ("warm vintage cassette tape, slightly wobbly");
 const std::string kNote = "Cut 260 Hz mud by 3.5 dB, lifted presence 3 dB at 3.2 kHz, tape drive at 16 dB, hall 1.4 s at 18%.";
 }
@@ -204,6 +284,7 @@ int main (int argc, char** argv)
         auto chain = baseChain (filter, eq, saturation, compressor, reverb);
         h.commitChain (chain.state, kPrompt.toStdString(), kNote);
         h.setPrompt (kPrompt);
+        h.rememberTake();
 
         h.select (eq);
         uiContext.eqSelectedBand[static_cast<std::size_t> (eq)] = 1;
@@ -279,10 +360,13 @@ int main (int argc, char** argv)
         h.commitChain (seven.state, "wide dub echoes on a wobbly tape",
                        "Ping-pong echo at 340 ms with 42% feedback, chorus wobble at 1.2 Hz, hall 1.4 s at 18%.");
         h.setPrompt ("wide dub echoes on a wobbly tape");
+        h.setExplore (1);
+        h.rememberTake();
         h.select (delay);
         h.run (60);
         ok &= h.save (outDir, "07_delay_7fx_dark.png");
 
+        h.setExplore (0);
         h.commitChain (chain.state, kPrompt.toStdString(), kNote);
         h.setPrompt (kPrompt);
         h.select (eq);
@@ -290,6 +374,58 @@ int main (int argc, char** argv)
         h.editor->getHeaderBar().openSettings();
         h.run (12);
         ok &= h.save (outDir, "08_settings_popover_dark.png");
+        h.editor->getOverlay().closeNow();
+
+        auto creative = creativeChain (chain.state);
+        h.setExplore (1);
+        h.commitChain (creative.builder.state, kCreativePrompt.toStdString(), kCreativeNote);
+        h.setPrompt (kCreativePrompt);
+        h.rememberTake();
+
+        h.select (creative.crusher);
+        h.run (40);
+        ok &= h.save (outDir, "09_bitcrusher_dark.png");
+
+        h.select (creative.tremolo);
+        h.run (40);
+        ok &= h.save (outDir, "10_tremolo_dark.png");
+
+        h.select (creative.resonator);
+        h.run (60);
+        ok &= h.save (outDir, "11_resonator_dark.png");
+
+        h.select (creative.shifter);
+        h.run (40);
+        ok &= h.save (outDir, "12_shifter_dark.png");
+
+        ChainBuilder ten;
+        ten.state = creative.builder.state;
+        ten.state.composition.items.clear();
+        ten.add (0);
+        ten.add (1);
+        ten.add (2);
+        ten.add (3);
+        ten.add (7);
+        ten.add (8);
+        ten.add (9);
+        const int tenShift = ten.add (10);
+        ten.add (5);
+        const int delayTwo = ten.add (5, 2);
+        ten.set (delayTwo, 0, 120.0f);
+        ten.set (delayTwo, 1, 0.2f);
+        ten.set (delayTwo, 5, 0.18f);
+        h.setExplore (2);
+        h.commitChain (ten.state, "alien radio transmission from a melting satellite",
+                       "Shift up 140 Hz into barberpole feedback, formant resonance, crushed 5 bit, slap and dub echoes.");
+        h.setPrompt ("alien radio transmission from a melting satellite");
+        h.rememberTake();
+        h.select (tenShift);
+        h.run (30);
+        h.editor->getChainRail().setScrollFractionForTesting (0.55f);
+        h.run (4);
+        h.editor->getChainRail().openAddPalette (-1);
+        h.run (12);
+        ok &= h.save (outDir, "13_add_popover_11fx_dark.png");
         h.editor->getOverlay().closeNow();
         player.setPlaying (false);
     }

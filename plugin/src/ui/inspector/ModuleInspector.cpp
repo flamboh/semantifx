@@ -1,11 +1,15 @@
 #include "ModuleInspector.h"
 
+#include "BitcrusherView.h"
 #include "CompressorView.h"
 #include "DelayView.h"
 #include "FilterView.h"
 #include "ModulationView.h"
+#include "ResonatorView.h"
 #include "ReverbView.h"
 #include "SaturationView.h"
+#include "ShifterView.h"
+#include "TremoloView.h"
 
 namespace semantifx::ui
 {
@@ -33,6 +37,10 @@ std::unique_ptr<EffectView> makeView (UiContext& ctx, int typeIndex)
         case 4: return std::make_unique<ModulationView> (ctx);
         case 5: return std::make_unique<DelayView> (ctx);
         case 6: return std::make_unique<ReverbView> (ctx);
+        case 7: return std::make_unique<BitcrusherView> (ctx);
+        case 8: return std::make_unique<TremoloView> (ctx);
+        case 9: return std::make_unique<ResonatorView> (ctx);
+        case 10: return std::make_unique<ShifterView> (ctx);
         default: return nullptr;
     }
 }
@@ -68,9 +76,17 @@ ModuleInspector::ModuleInspector (UiContext& context)
             ctx.setParamDiscrete (shownSlot, 0, DelayView::snapToDivision (ctx.paramValue (shownSlot, 0), ctx.processor.getHostBpm()));
         ctx.notifyLocalChange();
     };
+    resonatorPill.onChange = [this] (int i)
+    {
+        if (shownSlot >= 0 && ! ctx.editsLocked() && i >= 0)
+            ctx.setParamDiscrete (shownSlot, 1, ResonatorView::characterValue (i));
+    };
+    resonatorPill.setSegmentTooltip (0, "Harmonic string modes");
+    resonatorPill.setSegmentTooltip (1, "Vocal formant modes");
+    resonatorPill.setSegmentTooltip (2, "Metallic bell modes");
     syncPill.setSegmentTooltip (0, "Set the echo time in milliseconds");
     syncPill.setSegmentTooltip (1, "Lock the echo time to note lengths at the host tempo");
-    for (auto* pill : { &topologyPill, &characterPill, &delayModePill, &syncPill })
+    for (auto* pill : { &topologyPill, &characterPill, &delayModePill, &syncPill, &resonatorPill })
     {
         pill->setFontSize (12.5f);
         addChildComponent (*pill);
@@ -141,6 +157,14 @@ std::vector<ModuleInspector::RingItem> ModuleInspector::ringsFor (int typeIndex)
                          { 5, "Mix", S::full } };
         case 6: return { { 2, "Decay", S::full }, { 1, "Size", S::full }, { 3, "Damping", S::full }, { 0, "Predelay", S::full },
                          { 4, "Width", S::full }, { 5, "Mix", S::full } };
+        case 7: return { { 0, "Bits", S::full }, { 1, "Rate", S::full }, { 4, "Mix", S::full },
+                         { 2, "Jitter", S::compact }, { 3, "Tone", S::compact } };
+        case 8: return { { 0, "Rate", S::full }, { 1, "Depth", S::full }, { 2, "Shape", S::full },
+                         { 3, "Stereo", S::compact }, { 4, "Skew", S::compact } };
+        case 9: return { { 0, "Root", S::full }, { 2, "Decay", S::full }, { 5, "Mix", S::full },
+                         { 3, "Tone", S::compact }, { 4, "Spread", S::compact } };
+        case 10: return { { 0, "Shift", S::full }, { 2, "Feedback", S::full }, { 4, "Mix", S::full },
+                          { 1, "Stereo", S::compact }, { 3, "Tone", S::compact } };
         default: return {};
     }
 }
@@ -153,6 +177,7 @@ std::vector<juce::Component*> ModuleInspector::accessoriesFor (int typeIndex)
         case 2: return { &topologyPill };
         case 4: return { &characterPill };
         case 5: return { &delayModePill, &syncPill };
+        case 9: return { &resonatorPill };
         default: return {};
     }
 }
@@ -217,7 +242,7 @@ void ModuleInspector::buildControls()
     ringParams.clear();
     for (auto* acc : { static_cast<juce::Component*> (&bandShapes), static_cast<juce::Component*> (&topologyPill),
                        static_cast<juce::Component*> (&characterPill), static_cast<juce::Component*> (&delayModePill),
-                       static_cast<juce::Component*> (&syncPill) })
+                       static_cast<juce::Component*> (&syncPill), static_cast<juce::Component*> (&resonatorPill) })
         acc->setVisible (false);
 
     const int s = shownSlot;
@@ -373,6 +398,10 @@ void ModuleInspector::updateControls()
             syncPill.setSelected (ctx.delaySync[static_cast<std::size_t> (s)] ? 1 : 0);
             delayModePill.setEnabled (! lockedNow);
             syncPill.setEnabled (! lockedNow);
+            break;
+        case 9:
+            resonatorPill.setSelected (ResonatorView::characterIndex (params[1]));
+            resonatorPill.setEnabled (! lockedNow);
             break;
         default:
             break;

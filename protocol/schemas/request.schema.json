@@ -108,7 +108,7 @@
     "chain": {
       "type": "array",
       "minItems": 0,
-      "maxItems": 14,
+      "maxItems": 22,
       "uniqueItems": true,
       "items": {
         "oneOf": [
@@ -132,6 +132,18 @@
           },
           {
             "$ref": "#/$defs/reverbChainItem"
+          },
+          {
+            "$ref": "#/$defs/bitcrusherChainItem"
+          },
+          {
+            "$ref": "#/$defs/tremoloChainItem"
+          },
+          {
+            "$ref": "#/$defs/resonatorChainItem"
+          },
+          {
+            "$ref": "#/$defs/shifterChainItem"
           }
         ]
       }
@@ -757,6 +769,264 @@
           "type": "number",
           "minimum": 0.0,
           "maximum": 1.0
+        },
+        "mix": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
+    },
+    "bitcrusherChainItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "effect_type",
+        "parameters"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "effect_type": {
+          "const": "bitcrusher"
+        },
+        "bypassed": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "$ref": "#/$defs/bitcrusherParameters"
+        }
+      }
+    },
+    "bitcrusherParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bit_depth",
+        "downsample",
+        "jitter",
+        "tone_hz",
+        "mix"
+      ],
+      "properties": {
+        "bit_depth": {
+          "type": "number",
+          "minimum": 2.0,
+          "maximum": 16.0
+        },
+        "downsample": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 40.0
+        },
+        "jitter": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "tone_hz": {
+          "type": "number",
+          "minimum": 800.0,
+          "maximum": 18000.0
+        },
+        "mix": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
+    },
+    "tremoloChainItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "effect_type",
+        "parameters"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "effect_type": {
+          "const": "tremolo"
+        },
+        "bypassed": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "$ref": "#/$defs/tremoloParameters"
+        }
+      }
+    },
+    "tremoloParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rate_hz",
+        "depth",
+        "shape",
+        "stereo_phase",
+        "symmetry"
+      ],
+      "properties": {
+        "rate_hz": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 18.0
+        },
+        "depth": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "shape": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "stereo_phase": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 180.0
+        },
+        "symmetry": {
+          "type": "number",
+          "minimum": 0.15,
+          "maximum": 0.85
+        }
+      }
+    },
+    "resonatorChainItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "effect_type",
+        "parameters"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "effect_type": {
+          "const": "resonator"
+        },
+        "bypassed": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "$ref": "#/$defs/resonatorParameters"
+        }
+      }
+    },
+    "resonatorParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root_hz",
+        "character",
+        "decay",
+        "brightness",
+        "stereo_spread",
+        "mix"
+      ],
+      "properties": {
+        "root_hz": {
+          "type": "number",
+          "minimum": 55.0,
+          "maximum": 880.0
+        },
+        "character": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "decay": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 0.96
+        },
+        "brightness": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "stereo_spread": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "mix": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
+    },
+    "shifterChainItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "effect_type",
+        "parameters"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "effect_type": {
+          "const": "shifter"
+        },
+        "bypassed": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "$ref": "#/$defs/shifterParameters"
+        }
+      }
+    },
+    "shifterParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shift_hz",
+        "stereo_offset",
+        "feedback",
+        "tone_hz",
+        "mix"
+      ],
+      "properties": {
+        "shift_hz": {
+          "type": "number",
+          "minimum": -500.0,
+          "maximum": 500.0
+        },
+        "stereo_offset": {
+          "type": "number",
+          "minimum": -40.0,
+          "maximum": 40.0
+        },
+        "feedback": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 0.72
+        },
+        "tone_hz": {
+          "type": "number",
+          "minimum": 1000.0,
+          "maximum": 18000.0
         },
         "mix": {
           "type": "number",

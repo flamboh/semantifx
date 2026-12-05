@@ -25,6 +25,9 @@ class AnalyzeRequestV2(BaseModel):
     current_chain: Optional[List[Dict[str, Any]]] = Field(default=None)
     optimize: bool = Field(default=True)
     steps: Optional[int] = Field(default=None)
+    explore: float = Field(default=0.0)
+    deep_polish: bool = Field(default=True)
+    avoid_chains: List[List[Dict[str, Any]]] = Field(default_factory=list)
 
 
 class AnalyzeResponseV2(BaseModel):

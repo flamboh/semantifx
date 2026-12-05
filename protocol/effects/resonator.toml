@@ -1,0 +1,81 @@
+effect_type = "resonator"
+description = "Four-mode stereo modal resonator bank morphing smoothly between harmonic strings, vocal formants, and metallic bells with decay control, brightness tilt, and stereo spread."
+order = 9
+
+[[parameters]]
+name = "root_hz"
+display_name = "Root"
+unit = "Hz"
+min = 55.0
+max = 880.0
+default = 220.0
+neutral = 220.0
+step = 0.1
+scale = "log"
+morph = "none"
+clap_optimizable = true
+
+[[parameters]]
+name = "character"
+display_name = "Character"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.4
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "decay"
+display_name = "Decay"
+unit = "ratio"
+min = 0.05
+max = 0.96
+default = 0.65
+neutral = 0.05
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "brightness"
+display_name = "Brightness"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.55
+neutral = 0.5
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "stereo_spread"
+display_name = "Stereo Spread"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.45
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "mix"
+display_name = "Mix"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.55
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true

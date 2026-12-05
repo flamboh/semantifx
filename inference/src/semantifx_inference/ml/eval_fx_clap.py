@@ -11,6 +11,7 @@ from ..recipes import REFERENCE_RECIPES
 from .clap_frontend import CLAP_SAMPLE_RATE
 from .dataset_gen import load_stereo_wav
 from .fx_clap import FXClapModel
+from .taxonomy import ALL_CONCEPTS
 
 
 def _retrieval_metrics(z_text: torch.Tensor, z_pos: torch.Tensor, z_neg: torch.Tensor) -> Dict[str, float]:
@@ -104,9 +105,13 @@ def run_evaluation(
             z_wet_neg[start:end] = wn.float().cpu()
 
     buckets = {
-        "bucket1_unseen_recordings": [i for i, st in enumerate(source_types) if st in ("single", "compound")],
+        "bucket1_studio_unseen": [i for i, st in enumerate(source_types) if st in ("single", "compound")],
         "bucket2_heldout_socialfx": [i for i, st in enumerate(source_types) if st.startswith("socialfx_")],
-        "bucket3_zeroshot_ood": [i for i, st in enumerate(source_types) if st == "ood"],
+        "bucket3_studio_ood": [i for i, st in enumerate(source_types) if st == "ood"],
+        "bucket4_creative_unseen": [
+            i for i, st in enumerate(source_types) if st in ("creative_single", "creative_compound")
+        ],
+        "bucket5_creative_ood": [i for i, st in enumerate(source_types) if st == "creative_ood"],
     }
 
     results: Dict[str, Any] = {"buckets": {}}
@@ -117,6 +122,8 @@ def run_evaluation(
     }
 
     for bname, indices in buckets.items():
+        if not indices:
+            continue
         idx_t = torch.tensor(indices, dtype=torch.long)
         results["buckets"][bname] = {}
         for mname, (zp, zn) in models_map.items():
@@ -140,12 +147,19 @@ def run_evaluation(
     clean_total = 0
 
     clean_text_emb = model.encode_text(["clean and unchanged, completely dry transparent audio"]).cpu()
-    demo_chains = [REFERENCE_RECIPES["telephone"], REFERENCE_RECIPES["cathedral"], REFERENCE_RECIPES["fuzzy_garage"]]
+    demo_chains = [
+        REFERENCE_RECIPES["telephone"],
+        REFERENCE_RECIPES["cathedral"],
+        ALL_CONCEPTS["arcade_8bit"],
+        ALL_CONCEPTS["metallic_bell_resonator"],
+        ALL_CONCEPTS["alien_sci_fi_shifter"],
+        ALL_CONCEPTS["rhythmic_stutter_chop"],
+    ]
 
     for ci_i, cidx in enumerate(test_clip_indices):
         wav = load_stereo_wav(clips_cache["clips"][cidx]["path"]).unsqueeze(0).to(device)
         chain = demo_chains[ci_i % len(demo_chains)]
-        wet = torch.clamp(render_chain(wav, CLAP_SAMPLE_RATE, chain), -1.5, 1.5)
+        wet = torch.clamp(render_chain(wav, CLAP_SAMPLE_RATE, chain, fast=True), -1.5, 1.5)
         for db_shift in (-6.0, 6.0):
             gain = 10.0 ** (db_shift / 20.0)
             wet_s = wet * gain
@@ -195,7 +209,7 @@ def run_evaluation(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset-dir", type=str, default="/home/obo/data/semantifx_v2/dataset")
+    parser.add_argument("--dataset-dir", type=str, default="/home/obo/data/semantifx_v2/dataset_v23")
     parser.add_argument("--adapter-dir", type=str, default="/home/obo/data/semantifx_v2/checkpoints/fx_clap")
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--output-json", type=str, default="/home/obo/data/semantifx_v2/checkpoints/fx_clap/eval_report.json")

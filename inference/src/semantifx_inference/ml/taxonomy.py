@@ -84,7 +84,49 @@ CONCEPT_FAMILIES: Dict[str, str] = {
     "ethereal_shimmer": "ambient",
     "ambient_swell": "ambient",
     "cinematic_trailer": "ambient",
+    "arcade_8bit": "bitcrusher",
+    "lofi_dac_12bit": "bitcrusher",
+    "crushed_sampler": "bitcrusher",
+    "aliased_chiptune": "bitcrusher",
+    "jittery_glitch_crush": "bitcrusher",
+    "warm_mpc_crunch": "bitcrusher",
+    "vintage_amp_tremolo": "tremolo",
+    "rhythmic_stutter_chop": "tremolo",
+    "helicopter_chop": "tremolo",
+    "auto_pan_swirl": "tremolo",
+    "trance_gate_pulse": "tremolo",
+    "skewed_lopsided_trem": "tremolo",
+    "metallic_bell_resonator": "resonator",
+    "hollow_pipe_resonator": "resonator",
+    "vocal_formant_filter": "resonator",
+    "sympathetic_string_drone": "resonator",
+    "tubular_chime_ring": "resonator",
+    "resonant_glass_body": "resonator",
+    "alien_sci_fi_shifter": "shifter",
+    "bode_shimmer_shift": "shifter",
+    "barber_pole_spiral": "shifter",
+    "metallic_ring_detune": "shifter",
+    "sub_octave_darken_shift": "shifter",
+    "ethereal_upward_drift": "shifter",
+    "reverb_into_fuzz": "creative_weird",
+    "crushed_bell_alien": "creative_weird",
+    "stutter_dub_cavern": "creative_weird",
+    "haunted_melting_tape": "creative_weird",
+    "dual_resonator_chord": "creative_weird",
+    "dual_delay_polyrhythm": "creative_weird",
+    "reverb_into_bitcrusher": "creative_weird",
+    "shifter_into_resonator_cavern": "creative_weird",
+    "chopped_fuzz_radio": "creative_weird",
+    "dual_shifter_vortex": "creative_weird",
 }
+
+CREATIVE_FAMILIES: Tuple[str, ...] = (
+    "bitcrusher",
+    "tremolo",
+    "resonator",
+    "shifter",
+    "creative_weird",
+)
 
 
 def _extra_concepts() -> Dict[str, List[Dict[str, Any]]]:
@@ -342,6 +384,153 @@ def _extra_concepts() -> Dict[str, List[Dict[str, Any]]]:
             _slot("compressor", {"threshold_db": -26.0, "ratio": 5.5, "attack_ms": 22.0, "release_ms": 85.0, "knee_db": 4.5, "makeup_db": 3.5, "mix": 0.85}),
             _slot("reverb", {"predelay_ms": 58.0, "size": 0.94, "decay_s": 3.8, "damping": 0.42, "width": 0.98, "mix": 0.52}),
         ],
+        "arcade_8bit": [
+            _slot("bitcrusher", {"bit_depth": 4.5, "downsample": 11.0, "jitter": 0.12, "tone_hz": 9500.0, "mix": 0.92}),
+            _slot("filter", {"hpf_freq_hz": 140.0, "hpf_q": 0.8, "lpf_freq_hz": 11000.0, "lpf_q": 0.9}),
+        ],
+        "lofi_dac_12bit": [
+            _slot("bitcrusher", {"bit_depth": 9.5, "downsample": 4.5, "jitter": 0.08, "tone_hz": 6400.0, "mix": 0.78}),
+            _slot("saturation", {"drive_db": 8.0, "topology": 0.45, "asymmetry": 0.06, "tone_hz": 7200.0, "grit": 0.06, "hiss": 0.14, "mix": 0.55}),
+        ],
+        "crushed_sampler": [
+            _slot("bitcrusher", {"bit_depth": 6.5, "downsample": 16.0, "jitter": 0.22, "tone_hz": 5200.0, "mix": 0.88}),
+            _slot("compressor", {"threshold_db": -22.0, "ratio": 5.0, "attack_ms": 14.0, "release_ms": 80.0, "knee_db": 4.0, "makeup_db": 2.5, "mix": 0.85}),
+        ],
+        "aliased_chiptune": [
+            _slot("bitcrusher", {"bit_depth": 3.5, "downsample": 20.0, "jitter": 0.05, "tone_hz": 14500.0, "mix": 0.96}),
+            _slot("eq", {"band2_cutoff_freq": 3200.0, "band2_gain_db": 3.5, "band2_q_factor": 1.2, "low_shelf_cutoff_freq": 120.0, "low_shelf_gain_db": -3.0}),
+        ],
+        "jittery_glitch_crush": [
+            _slot("bitcrusher", {"bit_depth": 5.0, "downsample": 24.0, "jitter": 0.85, "tone_hz": 8400.0, "mix": 0.90}),
+            _slot("saturation", {"drive_db": 14.0, "topology": 0.78, "asymmetry": -0.18, "tone_hz": 6800.0, "grit": 0.28, "hiss": 0.08, "mix": 0.65}),
+        ],
+        "warm_mpc_crunch": [
+            _slot("bitcrusher", {"bit_depth": 10.5, "downsample": 3.2, "jitter": 0.10, "tone_hz": 7600.0, "mix": 0.68}),
+            _slot("eq", {"low_shelf_cutoff_freq": 100.0, "low_shelf_gain_db": 3.5, "high_shelf_cutoff_freq": 8000.0, "high_shelf_gain_db": -2.5}),
+            _slot("compressor", {"threshold_db": -21.0, "ratio": 4.2, "attack_ms": 22.0, "release_ms": 95.0, "knee_db": 5.0, "makeup_db": 2.0, "mix": 0.82}),
+        ],
+        "vintage_amp_tremolo": [
+            _slot("tremolo", {"rate_hz": 4.5, "depth": 0.72, "shape": 0.15, "stereo_phase": 15.0, "symmetry": 0.50}),
+            _slot("saturation", {"drive_db": 8.0, "topology": 0.14, "asymmetry": 0.12, "tone_hz": 9500.0, "grit": 0.0, "hiss": 0.04, "mix": 0.50}),
+        ],
+        "rhythmic_stutter_chop": [
+            _slot("tremolo", {"rate_hz": 8.5, "depth": 0.94, "shape": 0.88, "stereo_phase": 40.0, "symmetry": 0.50}),
+        ],
+        "helicopter_chop": [
+            _slot("tremolo", {"rate_hz": 14.5, "depth": 0.96, "shape": 0.92, "stereo_phase": 120.0, "symmetry": 0.35}),
+            _slot("filter", {"hpf_freq_hz": 90.0, "hpf_q": 0.8, "lpf_freq_hz": 8500.0, "lpf_q": 1.1}),
+        ],
+        "auto_pan_swirl": [
+            _slot("tremolo", {"rate_hz": 2.2, "depth": 0.85, "shape": 0.10, "stereo_phase": 180.0, "symmetry": 0.50}),
+            _slot("reverb", {"predelay_ms": 18.0, "size": 0.45, "decay_s": 1.2, "damping": 0.35, "width": 0.95, "mix": 0.24}),
+        ],
+        "trance_gate_pulse": [
+            _slot("tremolo", {"rate_hz": 6.0, "depth": 0.98, "shape": 0.95, "stereo_phase": 90.0, "symmetry": 0.38}),
+            _slot("delay", {"time_ms": 250.0, "feedback": 0.38, "ping_pong": 0.82, "damping_hz": 6500.0, "highpass_hz": 260.0, "mix": 0.28}),
+        ],
+        "skewed_lopsided_trem": [
+            _slot("tremolo", {"rate_hz": 3.4, "depth": 0.82, "shape": 0.60, "stereo_phase": 135.0, "symmetry": 0.22}),
+        ],
+        "metallic_bell_resonator": [
+            _slot("resonator", {"root_hz": 330.0, "character": 0.95, "decay": 0.84, "brightness": 0.78, "stereo_spread": 0.65, "mix": 0.72}),
+        ],
+        "hollow_pipe_resonator": [
+            _slot("resonator", {"root_hz": 165.0, "character": 0.12, "decay": 0.74, "brightness": 0.32, "stereo_spread": 0.40, "mix": 0.68}),
+            _slot("reverb", {"predelay_ms": 12.0, "size": 0.42, "decay_s": 1.35, "damping": 0.45, "width": 0.76, "mix": 0.26}),
+        ],
+        "vocal_formant_filter": [
+            _slot("resonator", {"root_hz": 240.0, "character": 0.50, "decay": 0.58, "brightness": 0.62, "stereo_spread": 0.35, "mix": 0.78}),
+        ],
+        "sympathetic_string_drone": [
+            _slot("resonator", {"root_hz": 110.0, "character": 0.04, "decay": 0.88, "brightness": 0.55, "stereo_spread": 0.75, "mix": 0.64}),
+            _slot("reverb", {"predelay_ms": 22.0, "size": 0.65, "decay_s": 2.2, "damping": 0.38, "width": 0.90, "mix": 0.32}),
+        ],
+        "tubular_chime_ring": [
+            _slot("resonator", {"root_hz": 440.0, "character": 0.92, "decay": 0.80, "brightness": 0.84, "stereo_spread": 0.80, "mix": 0.66}),
+            _slot("delay", {"time_ms": 280.0, "feedback": 0.42, "ping_pong": 0.75, "damping_hz": 7200.0, "highpass_hz": 300.0, "mix": 0.28}),
+        ],
+        "resonant_glass_body": [
+            _slot("resonator", {"root_hz": 520.0, "character": 0.72, "decay": 0.70, "brightness": 0.88, "stereo_spread": 0.60, "mix": 0.62}),
+            _slot("eq", {"high_shelf_cutoff_freq": 8000.0, "high_shelf_gain_db": 3.0}),
+        ],
+        "alien_sci_fi_shifter": [
+            _slot("shifter", {"shift_hz": 145.0, "stereo_offset": 18.0, "feedback": 0.48, "tone_hz": 9200.0, "mix": 0.78}),
+        ],
+        "bode_shimmer_shift": [
+            _slot("shifter", {"shift_hz": 220.0, "stereo_offset": 12.0, "feedback": 0.36, "tone_hz": 13500.0, "mix": 0.58}),
+            _slot("reverb", {"predelay_ms": 30.0, "size": 0.84, "decay_s": 3.4, "damping": 0.20, "width": 0.96, "mix": 0.48}),
+        ],
+        "barber_pole_spiral": [
+            _slot("shifter", {"shift_hz": 42.0, "stereo_offset": 24.0, "feedback": 0.62, "tone_hz": 7800.0, "mix": 0.72}),
+            _slot("modulation", {"base_delay_ms": 8.0, "rate_hz": 0.45, "depth_cents": 20.0, "drift": 0.40, "stereo_phase": 0.90, "mix": 0.42}),
+        ],
+        "metallic_ring_detune": [
+            _slot("shifter", {"shift_hz": -185.0, "stereo_offset": -16.0, "feedback": 0.40, "tone_hz": 6800.0, "mix": 0.82}),
+        ],
+        "sub_octave_darken_shift": [
+            _slot("shifter", {"shift_hz": -95.0, "stereo_offset": 6.0, "feedback": 0.24, "tone_hz": 4200.0, "mix": 0.70}),
+            _slot("filter", {"hpf_freq_hz": 30.0, "hpf_q": 0.75, "lpf_freq_hz": 5500.0, "lpf_q": 0.9}),
+        ],
+        "ethereal_upward_drift": [
+            _slot("shifter", {"shift_hz": 14.0, "stereo_offset": 10.0, "feedback": 0.56, "tone_hz": 12000.0, "mix": 0.54}),
+            _slot("delay", {"time_ms": 380.0, "feedback": 0.50, "ping_pong": 0.85, "damping_hz": 5400.0, "highpass_hz": 240.0, "mix": 0.34}),
+            _slot("reverb", {"predelay_ms": 36.0, "size": 0.88, "decay_s": 3.6, "damping": 0.25, "width": 0.96, "mix": 0.50}),
+        ],
+        "reverb_into_fuzz": [
+            _slot("reverb", {"predelay_ms": 22.0, "size": 0.82, "decay_s": 3.2, "damping": 0.35, "width": 0.92, "mix": 0.56}),
+            _slot("saturation", {"drive_db": 26.0, "topology": 0.92, "asymmetry": -0.22, "tone_hz": 5200.0, "grit": 0.25, "hiss": 0.08, "mix": 0.86}),
+            _slot("filter", {"hpf_freq_hz": 95.0, "hpf_q": 0.8, "lpf_freq_hz": 7200.0, "lpf_q": 0.9}),
+        ],
+        "crushed_bell_alien": [
+            _slot("bitcrusher", {"bit_depth": 5.5, "downsample": 10.0, "jitter": 0.25, "tone_hz": 9800.0, "mix": 0.78}),
+            _slot("resonator", {"root_hz": 310.0, "character": 0.90, "decay": 0.78, "brightness": 0.75, "stereo_spread": 0.70, "mix": 0.62}),
+            _slot("shifter", {"shift_hz": 125.0, "stereo_offset": 14.0, "feedback": 0.42, "tone_hz": 9500.0, "mix": 0.65}),
+        ],
+        "stutter_dub_cavern": [
+            _slot("tremolo", {"rate_hz": 7.5, "depth": 0.92, "shape": 0.85, "stereo_phase": 120.0, "symmetry": 0.45}),
+            _slot("delay", {"time_ms": 340.0, "feedback": 0.62, "ping_pong": 0.86, "damping_hz": 2800.0, "highpass_hz": 280.0, "mix": 0.46}),
+            _slot("reverb", {"predelay_ms": 28.0, "size": 0.84, "decay_s": 3.1, "damping": 0.55, "width": 0.94, "mix": 0.46}),
+        ],
+        "haunted_melting_tape": [
+            _slot("shifter", {"shift_hz": -32.0, "stereo_offset": 16.0, "feedback": 0.52, "tone_hz": 5400.0, "mix": 0.62}),
+            _slot("modulation", {"base_delay_ms": 9.5, "rate_hz": 1.25, "depth_cents": 32.0, "drift": 0.92, "stereo_phase": 0.68, "mix": 0.78}),
+            _slot("reverb", {"predelay_ms": 34.0, "size": 0.88, "decay_s": 3.7, "damping": 0.68, "width": 0.90, "mix": 0.54}),
+            _slot("saturation", {"drive_db": 15.0, "topology": 0.58, "asymmetry": 0.12, "tone_hz": 5800.0, "grit": 0.18, "hiss": 0.34, "mix": 0.70}),
+        ],
+        "dual_resonator_chord": [
+            _slot("resonator", {"root_hz": 146.8, "character": 0.25, "decay": 0.78, "brightness": 0.52, "stereo_spread": 0.55, "mix": 0.55}, instance_num=1),
+            _slot("resonator", {"root_hz": 329.6, "character": 0.88, "decay": 0.82, "brightness": 0.78, "stereo_spread": 0.75, "mix": 0.52}, instance_num=2),
+            _slot("reverb", {"predelay_ms": 20.0, "size": 0.68, "decay_s": 2.4, "damping": 0.36, "width": 0.92, "mix": 0.36}),
+        ],
+        "dual_delay_polyrhythm": [
+            _slot("delay", {"time_ms": 185.0, "feedback": 0.44, "ping_pong": 0.90, "damping_hz": 6400.0, "highpass_hz": 240.0, "mix": 0.36}, instance_num=1),
+            _slot("tremolo", {"rate_hz": 5.5, "depth": 0.68, "shape": 0.55, "stereo_phase": 150.0, "symmetry": 0.50}),
+            _slot("delay", {"time_ms": 390.0, "feedback": 0.58, "ping_pong": 0.65, "damping_hz": 3200.0, "highpass_hz": 300.0, "mix": 0.38}, instance_num=2),
+            _slot("reverb", {"predelay_ms": 24.0, "size": 0.62, "decay_s": 2.1, "damping": 0.42, "width": 0.92, "mix": 0.28}),
+        ],
+        "reverb_into_bitcrusher": [
+            _slot("reverb", {"predelay_ms": 26.0, "size": 0.86, "decay_s": 3.4, "damping": 0.32, "width": 0.94, "mix": 0.58}),
+            _slot("bitcrusher", {"bit_depth": 5.0, "downsample": 12.0, "jitter": 0.30, "tone_hz": 7400.0, "mix": 0.82}),
+            _slot("eq", {"low_shelf_cutoff_freq": 130.0, "low_shelf_gain_db": -2.5, "band2_cutoff_freq": 3600.0, "band2_gain_db": 2.5, "band2_q_factor": 1.1}),
+        ],
+        "shifter_into_resonator_cavern": [
+            _slot("shifter", {"shift_hz": 85.0, "stereo_offset": 12.0, "feedback": 0.46, "tone_hz": 10500.0, "mix": 0.64}),
+            _slot("resonator", {"root_hz": 220.0, "character": 0.82, "decay": 0.82, "brightness": 0.72, "stereo_spread": 0.72, "mix": 0.60}),
+            _slot("delay", {"time_ms": 320.0, "feedback": 0.52, "ping_pong": 0.84, "damping_hz": 4800.0, "highpass_hz": 260.0, "mix": 0.34}),
+            _slot("reverb", {"predelay_ms": 32.0, "size": 0.86, "decay_s": 3.5, "damping": 0.30, "width": 0.95, "mix": 0.48}),
+        ],
+        "chopped_fuzz_radio": [
+            _slot("bitcrusher", {"bit_depth": 6.0, "downsample": 9.0, "jitter": 0.20, "tone_hz": 5800.0, "mix": 0.76}),
+            _slot("saturation", {"drive_db": 24.0, "topology": 0.86, "asymmetry": 0.20, "tone_hz": 4200.0, "grit": 0.30, "hiss": 0.16, "mix": 0.84}),
+            _slot("tremolo", {"rate_hz": 10.5, "depth": 0.88, "shape": 0.82, "stereo_phase": 90.0, "symmetry": 0.42}),
+            _slot("filter", {"hpf_freq_hz": 440.0, "hpf_q": 1.3, "lpf_freq_hz": 3400.0, "lpf_q": 1.4}),
+        ],
+        "dual_shifter_vortex": [
+            _slot("shifter", {"shift_hz": 55.0, "stereo_offset": 18.0, "feedback": 0.44, "tone_hz": 11000.0, "mix": 0.54}, instance_num=1),
+            _slot("modulation", {"base_delay_ms": 11.0, "rate_hz": 0.55, "depth_cents": 24.0, "drift": 0.45, "stereo_phase": 0.95, "mix": 0.50}),
+            _slot("shifter", {"shift_hz": -48.0, "stereo_offset": -20.0, "feedback": 0.48, "tone_hz": 8600.0, "mix": 0.50}, instance_num=2),
+            _slot("reverb", {"predelay_ms": 28.0, "size": 0.80, "decay_s": 3.0, "damping": 0.34, "width": 0.96, "mix": 0.42}),
+        ],
     }
 
 
@@ -422,9 +611,43 @@ CONCEPT_PHRASES: Dict[str, Tuple[str, ...]] = {
     "ethereal_shimmer": ("ethereal heavenly shimmer reverb", "angelic glistening sky-high wash", "bright celestial ambient cloud", "floating crystalline shimmer"),
     "ambient_swell": ("slow blooming ambient swell", "endless drifting atmospheric clouds", "evolving spacious ambient echoes", "oceanic lush ambient bloom"),
     "cinematic_trailer": ("epic booming cinematic trailer", "massive blockbuster movie impact", "huge dramatic film-score space", "giant theatrical trailer punch"),
+    "arcade_8bit": ("8-bit arcade video game bitcrusher", "retro chiptune arcade crunch", "crunchy NES arcade game DAC", "pixelated 8-bit sample-rate crush"),
+    "lofi_dac_12bit": ("vintage 12-bit lo-fi sampler DAC", "gritty early digital converter warmth", "dusty 12-bit hip-hop drum sampler", "classic lo-fi digital bit reduction"),
+    "crushed_sampler": ("heavily downsampled gritty sampler", "crunchy aliased drum machine crush", "low sample-rate digital crunch", "dirty crushed vintage sampler"),
+    "aliased_chiptune": ("harsh aliased 4-bit chiptune", "metallic ringing sample-rate aliasing", "raw retro GameBoy bitcrush", "extreme quantized chiptune buzz"),
+    "jittery_glitch_crush": ("glitchy clock-jitter bitcrusher", "broken digital stream glitch crunch", "unstable corrupted DAC bitcrush", "chaotic jittered digital crush"),
+    "warm_mpc_crunch": ("warm chunky 12-bit MPC crunch", "punchy vintage sampler grit", "subtle lo-fi digital drum warmth", "fat classic beat-machine DAC"),
+    "vintage_amp_tremolo": ("classic vintage guitar amp tremolo", "warm pulsing optical tube tremolo", "smooth swaying retro tremolo", "gentle sinusoidal amp tremolo"),
+    "rhythmic_stutter_chop": ("sharp rhythmic stutter chop tremolo", "hard-edged square-wave slicer chop", "staccato gated rhythmic stutter", "aggressive chopping tremolo slicer"),
+    "helicopter_chop": ("fast helicopter rotor tremolo chop", "rapid spinning chopper stutter", "intense high-speed helicopter blades", "wild pulsing chopper tremolo"),
+    "auto_pan_swirl": ("wide stereo auto-panning tremolo", "hypnotic left-right panning pulse", "bouncing stereo auto-pan swirl", "sweeping stereo ping-pong tremolo"),
+    "trance_gate_pulse": ("tight rhythmic trance-gate chopper", "pumping electronic gated pulse", "hard square stereo trance gate", "pulsing gated synth tremolo"),
+    "skewed_lopsided_trem": ("lopsided asymmetric pulsing tremolo", "off-kilter skewed rhythmic swell", "swinging uneven tremolo wave", "warped skewed amplitude pulse"),
+    "metallic_bell_resonator": ("ringing metallic bell resonator", "shimmering bronze chime modal ring", "struck metallic bell overtones", "bright clanging bell resonance"),
+    "hollow_pipe_resonator": ("hollow resonant metal pipe tunnel", "ringing hollow tube resonator", "echoing steel culvert pipe resonance", "dark hollow harmonic pipe body"),
+    "vocal_formant_filter": ("talking vocal formant resonator", "vowel-like resonant formant filter", "throat-like singing formant tone", "expressive vocal formant resonance"),
+    "sympathetic_string_drone": ("sympathetic resonating string drone", "vibrating harmonic sitar-like strings", "lush tuned string chamber resonance", "ringing acoustic string harmonics"),
+    "tubular_chime_ring": ("crystalline tubular chime resonance", "high shimmering metallic wind chimes", "ethereal resonant bell chimes", "bright ringing chime overtones"),
+    "resonant_glass_body": ("fragile ringing glass bowl resonator", "crystalline resonant wineglass shimmer", "bright hollow glass resonance", "delicate shimmering glass overtones"),
+    "alien_sci_fi_shifter": ("alien sci-fi frequency shifter", "extraterrestrial robotic ring-like shift", "weird outer-space UFO frequency shift", "eerie sci-fi alien voice shifter"),
+    "bode_shimmer_shift": ("celestial Bode shimmer frequency shift", "lush upward frequency-shifted shimmer", "cosmic shimmering Bode space", "gleaming frequency-shifted halo"),
+    "barber_pole_spiral": ("endless rising barber-pole frequency spiral", "hypnotic feedback Bode spiral", "psychedelic swirling barber-pole shift", "infinite spiraling frequency shifter"),
+    "metallic_ring_detune": ("inharmonic metallic frequency detune", "clanging downward ring-shifted metal", "clangorous Bode frequency-shifted grit", "dark inharmonic metallic shifter"),
+    "sub_octave_darken_shift": ("dark downward monster frequency shift", "ominous lowered sub-harmonic shift", "deep menacing downward frequency shifter", "gloomy pitch-shifted dark shadow"),
+    "ethereal_upward_drift": ("dreamy upward drifting frequency shift", "floating ghostly frequency-shifted cloud", "slow rising ethereal Bode drift", "spacey shimmering upward shift"),
+    "reverb_into_fuzz": ("blown-out reverb slammed into heavy fuzz", "massive shoegaze reverb feeding distortion", "explosive distorted wall-of-sound reverb", "saturated feedback reverb crush"),
+    "crushed_bell_alien": ("bitcrushed metallic bell alien transmission", "cybernetic 8-bit resonant alien chime", "sci-fi crushed bell frequency shifter", "glitchy alien metallic beacon"),
+    "stutter_dub_cavern": ("chopped rhythmic tremolo into dub cavern", "stuttering helicopter dub echo wash", "gated rhythmic pulse with cavernous dub delay", "slicer tremolo feeding dub echoes"),
+    "haunted_melting_tape": ("haunted melting pitch-warped horror tape", "ghostly detuned melting cassette nightmare", "eerie warped frequency-shifted haunted reverb", "surreal melting surrealist tape decay"),
+    "dual_resonator_chord": ("layered dual metallic and string resonators", "complex two-resonator harmonic bell chord", "stacked twin modal resonators in space", "rich double resonator ringing chord"),
+    "dual_delay_polyrhythm": ("polyrhythmic twin delays with stereo chop", "cascading double echo and rhythmic tremolo", "interlocking dual stereo delays", "complex bouncing double-delay groove"),
+    "reverb_into_bitcrusher": ("cathedral reverb degraded through 8-bit crusher", "ghostly crushed digital reverb tail", "lo-fi pixelated wash of bitcrushed reverb", "broken digital cathedral tail"),
+    "shifter_into_resonator_cavern": ("alien frequency shifter inside metallic bell tunnel", "cosmic Bode shimmer ringing through steel cavern", "sci-fi shifted echoes in resonant metal hall", "otherworldly metallic tunnel resonance"),
+    "chopped_fuzz_radio": ("stuttering bitcrushed fuzz megaphone radio", "glitchy chopped lo-fi distorted broadcast", "broken rhythmic radio transmission fuzz", "staccato crushed distortion radio"),
+    "dual_shifter_vortex": ("counter-rotating twin frequency-shifter vortex", "psychedelic dual Bode stereo spiral", "swirling double frequency-shifted cyclone", "hypnotic twin-shifter cosmic wash"),
 }
 
-HELD_OUT_OOD_CONCEPTS: Dict[str, Dict[str, Any]] = {
+HELD_OUT_STUDIO_OOD_CONCEPTS: Dict[str, Dict[str, Any]] = {
     "shortwave_concrete_hallway": {
         "chain": [
             _slot("saturation", {"drive_db": 17.0, "topology": 0.68, "asymmetry": 0.16, "tone_hz": 2900.0, "grit": 0.28, "hiss": 0.42, "mix": 0.80}),
@@ -505,6 +728,87 @@ HELD_OUT_OOD_CONCEPTS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+HELD_OUT_CREATIVE_OOD_CONCEPTS: Dict[str, Dict[str, Any]] = {
+    "ood_arcade_tunnel": {
+        "chain": [
+            _slot("bitcrusher", {"bit_depth": 4.8, "downsample": 12.0, "jitter": 0.18, "tone_hz": 8600.0, "mix": 0.86}),
+            _slot("resonator", {"root_hz": 260.0, "character": 0.85, "decay": 0.78, "brightness": 0.72, "stereo_spread": 0.65, "mix": 0.58}),
+            _slot("reverb", {"predelay_ms": 22.0, "size": 0.74, "decay_s": 2.6, "damping": 0.32, "width": 0.90, "mix": 0.44}),
+        ],
+        "prompts": (
+            "8-bit retro arcade sound echoing inside a metallic bell tunnel",
+            "pixelated chiptune bitcrush ringing in a metallic resonant cavern",
+            "crushed video game audio bouncing down a resonant steel corridor",
+        ),
+    },
+    "ood_alien_chopper": {
+        "chain": [
+            _slot("tremolo", {"rate_hz": 11.0, "depth": 0.90, "shape": 0.85, "stereo_phase": 140.0, "symmetry": 0.44}),
+            _slot("shifter", {"shift_hz": 155.0, "stereo_offset": 16.0, "feedback": 0.45, "tone_hz": 9800.0, "mix": 0.72}),
+            _slot("delay", {"time_ms": 290.0, "feedback": 0.48, "ping_pong": 0.88, "damping_hz": 5200.0, "highpass_hz": 260.0, "mix": 0.36}),
+        ],
+        "prompts": (
+            "stuttering helicopter tremolo with alien sci-fi frequency shifter echoes",
+            "chopped rhythmic slicer feeding extraterrestrial Bode shifter delay",
+            "gated stereo stutter with warped UFO frequency shift",
+        ),
+    },
+    "ood_melting_cathedral": {
+        "chain": [
+            _slot("reverb", {"predelay_ms": 36.0, "size": 0.92, "decay_s": 4.0, "damping": 0.48, "width": 0.96, "mix": 0.62}),
+            _slot("saturation", {"drive_db": 22.0, "topology": 0.82, "asymmetry": -0.18, "tone_hz": 5600.0, "grit": 0.22, "hiss": 0.14, "mix": 0.78}),
+            _slot("shifter", {"shift_hz": -42.0, "stereo_offset": 18.0, "feedback": 0.46, "tone_hz": 6400.0, "mix": 0.56}),
+        ],
+        "prompts": (
+            "haunted cathedral reverb melting through heavy fuzz and downward frequency shift",
+            "distorted cavernous church wash warped by eerie Bode shifter",
+            "blown-out fuzzy cathedral tail spiraling downward like melting tape",
+        ),
+    },
+    "ood_formant_dub_chop": {
+        "chain": [
+            _slot("resonator", {"root_hz": 230.0, "character": 0.50, "decay": 0.64, "brightness": 0.60, "stereo_spread": 0.45, "mix": 0.74}),
+            _slot("tremolo", {"rate_hz": 6.5, "depth": 0.84, "shape": 0.72, "stereo_phase": 160.0, "symmetry": 0.48}),
+            _slot("delay", {"time_ms": 350.0, "feedback": 0.62, "ping_pong": 0.82, "damping_hz": 2800.0, "highpass_hz": 260.0, "mix": 0.44}),
+        ],
+        "prompts": (
+            "talking vocal formant resonator chopped by stereo tremolo into dub echo",
+            "vowel resonant filter with rhythmic auto-pan stutter and reggae delay",
+            "singing formant resonance pulsing through regenerating stereo echoes",
+        ),
+    },
+    "ood_dual_bell_shimmer": {
+        "chain": [
+            _slot("resonator", {"root_hz": 180.0, "character": 0.30, "decay": 0.76, "brightness": 0.55, "stereo_spread": 0.50, "mix": 0.52}, instance_num=1),
+            _slot("resonator", {"root_hz": 410.0, "character": 0.94, "decay": 0.84, "brightness": 0.82, "stereo_spread": 0.78, "mix": 0.50}, instance_num=2),
+            _slot("shifter", {"shift_hz": 115.0, "stereo_offset": 12.0, "feedback": 0.38, "tone_hz": 12500.0, "mix": 0.52}),
+            _slot("reverb", {"predelay_ms": 30.0, "size": 0.85, "decay_s": 3.5, "damping": 0.22, "width": 0.96, "mix": 0.48}),
+        ],
+        "prompts": (
+            "dual layered bell resonators with celestial Bode shimmer reverb",
+            "stacked harmonic chimes ringing into upward frequency-shifted space",
+            "two tuned metallic resonators floating in bright cosmic shimmer",
+        ),
+    },
+    "ood_glitch_cassette_shift": {
+        "chain": [
+            _slot("bitcrusher", {"bit_depth": 5.5, "downsample": 15.0, "jitter": 0.68, "tone_hz": 6600.0, "mix": 0.80}),
+            _slot("modulation", {"base_delay_ms": 8.5, "rate_hz": 1.30, "depth_cents": 26.0, "drift": 0.88, "stereo_phase": 0.55, "mix": 0.72}),
+            _slot("shifter", {"shift_hz": 68.0, "stereo_offset": -14.0, "feedback": 0.36, "tone_hz": 7800.0, "mix": 0.58}),
+        ],
+        "prompts": (
+            "jittery glitch bitcrushed cassette warble with eerie sci-fi frequency shift",
+            "corrupted digital tape drift warped by alien Bode shifter",
+            "broken lo-fi DAC sample-rate crush with melting warble and shift",
+        ),
+    },
+}
+
+HELD_OUT_OOD_CONCEPTS: Dict[str, Dict[str, Any]] = {
+    **HELD_OUT_STUDIO_OOD_CONCEPTS,
+    **HELD_OUT_CREATIVE_OOD_CONCEPTS,
+}
+
 TRAIN_TEMPLATES: Tuple[str, ...] = (
     "{mod}{phrase}",
     "make this sound like {mod}{phrase}",
@@ -560,11 +864,15 @@ COMPOSITION_CONNECTORS_TEST: Tuple[str, ...] = (
 CANONICAL_SIGNAL_ORDER: Dict[str, int] = {
     "filter": 0,
     "eq": 1,
-    "saturation": 2,
-    "compressor": 3,
-    "modulation": 4,
-    "delay": 5,
-    "reverb": 6,
+    "bitcrusher": 2,
+    "saturation": 3,
+    "compressor": 4,
+    "resonator": 5,
+    "tremolo": 6,
+    "modulation": 7,
+    "shifter": 8,
+    "delay": 9,
+    "reverb": 10,
 }
 
 COMPATIBLE_PAIR_FAMILIES: Tuple[Tuple[str, str], ...] = (
@@ -594,6 +902,42 @@ COMPATIBLE_PAIR_FAMILIES: Tuple[Tuple[str, str], ...] = (
     ("dynamics", "delay"),
     ("modulation", "reverb_large"),
     ("modulation", "delay"),
+)
+
+CREATIVE_PAIR_FAMILIES: Tuple[Tuple[str, str], ...] = (
+    ("bitcrusher", "reverb_large"),
+    ("bitcrusher", "reverb_small"),
+    ("bitcrusher", "delay"),
+    ("bitcrusher", "resonator"),
+    ("bitcrusher", "tremolo"),
+    ("bitcrusher", "shifter"),
+    ("bitcrusher", "drive_heavy"),
+    ("bitcrusher", "lofi_tape"),
+    ("tremolo", "delay"),
+    ("tremolo", "reverb_large"),
+    ("tremolo", "reverb_small"),
+    ("tremolo", "drive_warm"),
+    ("tremolo", "drive_heavy"),
+    ("tremolo", "resonator"),
+    ("tremolo", "shifter"),
+    ("tremolo", "modulation"),
+    ("resonator", "reverb_large"),
+    ("resonator", "delay"),
+    ("resonator", "shifter"),
+    ("resonator", "drive_heavy"),
+    ("resonator", "modulation"),
+    ("resonator", "tone_dark"),
+    ("resonator", "resonator"),
+    ("shifter", "reverb_large"),
+    ("shifter", "delay"),
+    ("shifter", "modulation"),
+    ("shifter", "drive_heavy"),
+    ("shifter", "lofi_tape"),
+    ("shifter", "shifter"),
+    ("creative_weird", "reverb_large"),
+    ("creative_weird", "delay"),
+    ("creative_weird", "tremolo"),
+    ("creative_weird", "bitcrusher"),
 )
 
 
@@ -662,17 +1006,43 @@ def merge_chains(
     chain_a: Sequence[Mapping[str, Any]],
     chain_b: Sequence[Mapping[str, Any]],
     rng: random.Random,
+    allow_unconventional: bool = False,
 ) -> List[Dict[str, Any]]:
-    by_type: Dict[str, Dict[str, Any]] = {}
+    if allow_unconventional and rng.random() < 0.35:
+        combined: List[Dict[str, Any]] = []
+        counts: Dict[str, int] = {}
+        raw_seq = list(chain_a) + list(chain_b)
+        if rng.random() < 0.30:
+            raw_seq = list(chain_b) + list(chain_a)
+        for item in raw_seq:
+            eff = item["effect_type"]
+            c = counts.get(eff, 0) + 1
+            if c > 2:
+                continue
+            counts[eff] = c
+            params = dict(item["parameters"])
+            if eff == "filter" and params["lpf_freq_hz"] < params["hpf_freq_hz"] * 1.35:
+                params["lpf_freq_hz"] = min(20000.0, max(300.0, params["hpf_freq_hz"] * 1.5))
+            combined.append(
+                {
+                    "instance_id": "%s-%d" % (eff, c),
+                    "effect_type": eff,
+                    "parameters": params,
+                }
+            )
+            if len(combined) >= 6:
+                break
+        return normalize_chain_params(combined)
+
+    by_type: Dict[str, List[Dict[str, Any]]] = {}
     for item in list(chain_a) + list(chain_b):
         eff = item["effect_type"]
         if eff not in by_type:
-            by_type[eff] = {
-                "effect_type": eff,
-                "parameters": dict(item["parameters"]),
-            }
+            by_type[eff] = [{"effect_type": eff, "parameters": dict(item["parameters"])}]
+        elif allow_unconventional and len(by_type[eff]) < 2 and eff in ("resonator", "delay", "shifter", "filter", "saturation") and rng.random() < 0.55:
+            by_type[eff].append({"effect_type": eff, "parameters": dict(item["parameters"])})
         else:
-            existing = by_type[eff]["parameters"]
+            existing = by_type[eff][0]["parameters"]
             incoming = item["parameters"]
             merged: Dict[str, float] = {}
             for pname, spec in PARAM_SPECS[eff].items():
@@ -686,27 +1056,35 @@ def merge_chains(
                     merged[pname] = min(v1, v2)
                 else:
                     merged[pname] = 0.5 * (v1 + v2)
-            by_type[eff]["parameters"] = merged
+            by_type[eff][0]["parameters"] = merged
 
     ordered_types = sorted(by_type.keys(), key=lambda t: CANONICAL_SIGNAL_ORDER[t])
     if rng.random() < 0.12 and "saturation" in ordered_types and "filter" in ordered_types:
         i_s = ordered_types.index("saturation")
         i_f = ordered_types.index("filter")
         ordered_types[i_s], ordered_types[i_f] = ordered_types[i_f], ordered_types[i_s]
+    if allow_unconventional and rng.random() < 0.25 and "reverb" in ordered_types:
+        i_r = ordered_types.index("reverb")
+        swap_targets = [t for t in ("saturation", "bitcrusher", "tremolo", "shifter") if t in ordered_types]
+        if swap_targets:
+            i_t = ordered_types.index(rng.choice(swap_targets))
+            ordered_types[i_r], ordered_types[i_t] = ordered_types[i_t], ordered_types[i_r]
 
-    ordered_types = ordered_types[:6]
     slots: List[Dict[str, Any]] = []
     for eff in ordered_types:
-        params = by_type[eff]["parameters"]
-        if eff == "filter" and params["lpf_freq_hz"] < params["hpf_freq_hz"] * 1.35:
-            params["lpf_freq_hz"] = min(20000.0, max(300.0, params["hpf_freq_hz"] * 1.5))
-        slots.append(
-            {
-                "instance_id": "%s-1" % eff,
-                "effect_type": eff,
-                "parameters": params,
-            }
-        )
+        for occ_i, entry in enumerate(by_type[eff]):
+            if len(slots) >= 6:
+                break
+            params = entry["parameters"]
+            if eff == "filter" and params["lpf_freq_hz"] < params["hpf_freq_hz"] * 1.35:
+                params["lpf_freq_hz"] = min(20000.0, max(300.0, params["hpf_freq_hz"] * 1.5))
+            slots.append(
+                {
+                    "instance_id": "%s-%d" % (eff, occ_i + 1),
+                    "effect_type": eff,
+                    "parameters": params,
+                }
+            )
     return normalize_chain_params(slots)
 
 
@@ -764,6 +1142,49 @@ def sample_compound_concept(split: str, rng: random.Random) -> Tuple[str, str, L
             c_c = rng.choice(CONCEPTS_BY_FAMILY[extra_fam])
             chain_c = jitter_chain(ALL_CONCEPTS[c_c], rng, amount_range=(0.55, 0.85), jitter_scale=0.07)
             merged = merge_chains(merged, chain_c, rng)
+            p_c = rng.choice(CONCEPT_PHRASES[c_c])
+            prompt = "%s plus %s" % (prompt, p_c)
+            return "%s+%s+%s" % (c_a, c_b, c_c), prompt, merged
+    return "%s+%s" % (c_a, c_b), prompt, merged
+
+
+CREATIVE_CONCEPT_NAMES: Tuple[str, ...] = tuple(
+    name for name in ALL_CONCEPTS if CONCEPT_FAMILIES.get(name) in CREATIVE_FAMILIES
+)
+
+
+def sample_creative_single_concept(split: str, rng: random.Random) -> Tuple[str, str, List[Dict[str, Any]]]:
+    concept_name = rng.choice(CREATIVE_CONCEPT_NAMES)
+    prompt, amt_range = format_concept_prompt(concept_name, split, rng, allow_modifier=True)
+    base = ALL_CONCEPTS[concept_name]
+    chain = jitter_chain(base, rng, amount_range=amt_range, jitter_scale=0.10)
+    return concept_name, prompt, chain
+
+
+def sample_creative_compound_concept(split: str, rng: random.Random) -> Tuple[str, str, List[Dict[str, Any]]]:
+    fam_a, fam_b = rng.choice(CREATIVE_PAIR_FAMILIES)
+    c_a = rng.choice(CONCEPTS_BY_FAMILY[fam_a])
+    c_b = rng.choice(CONCEPTS_BY_FAMILY[fam_b])
+    if c_a == c_b and len(CONCEPTS_BY_FAMILY[fam_b]) > 1:
+        c_b = rng.choice([x for x in CONCEPTS_BY_FAMILY[fam_b] if x != c_a])
+    chain_a = jitter_chain(ALL_CONCEPTS[c_a], rng, amount_range=(0.72, 1.0), jitter_scale=0.09)
+    chain_b = jitter_chain(ALL_CONCEPTS[c_b], rng, amount_range=(0.68, 1.0), jitter_scale=0.09)
+    merged = merge_chains(chain_a, chain_b, rng, allow_unconventional=True)
+    p_a = rng.choice(CONCEPT_PHRASES[c_a])
+    p_b = rng.choice(CONCEPT_PHRASES[c_b])
+    if split == "train":
+        conn = rng.choice(COMPOSITION_CONNECTORS_TRAIN)
+    elif split == "val":
+        conn = rng.choice(COMPOSITION_CONNECTORS_VAL)
+    else:
+        conn = rng.choice(COMPOSITION_CONNECTORS_TEST)
+    prompt = conn.format(a=p_a, b=p_b)
+    if rng.random() < 0.28:
+        extra_fam = rng.choice(["bitcrusher", "tremolo", "resonator", "shifter", "reverb_large", "delay", "drive_heavy"])
+        if extra_fam not in (fam_a, fam_b):
+            c_c = rng.choice(CONCEPTS_BY_FAMILY[extra_fam])
+            chain_c = jitter_chain(ALL_CONCEPTS[c_c], rng, amount_range=(0.55, 0.85), jitter_scale=0.08)
+            merged = merge_chains(merged, chain_c, rng, allow_unconventional=True)
             p_c = rng.choice(CONCEPT_PHRASES[c_c])
             prompt = "%s plus %s" % (prompt, p_c)
             return "%s+%s+%s" % (c_a, c_b, c_c), prompt, merged
@@ -844,6 +1265,45 @@ def build_hard_negative_chain(
                     p["threshold_db"] = -34.0
                     p["ratio"] = 14.0
                     p["mix"] = 1.0
+            elif eff == "bitcrusher":
+                if p["mix"] > 0.25 and (p["bit_depth"] < 12.0 or p["downsample"] > 2.5):
+                    p["bit_depth"] = 16.0
+                    p["downsample"] = 1.0
+                    p["jitter"] = 0.0
+                    p["mix"] = 0.0
+                else:
+                    p["bit_depth"] = 4.0
+                    p["downsample"] = 16.0
+                    p["jitter"] = 0.35
+                    p["mix"] = 0.90
+            elif eff == "tremolo":
+                if p["depth"] > 0.25:
+                    p["depth"] = 0.0
+                else:
+                    p["rate_hz"] = 9.0
+                    p["depth"] = 0.92
+                    p["shape"] = 0.85
+                    p["stereo_phase"] = 120.0
+            elif eff == "resonator":
+                if p["mix"] > 0.25:
+                    p["mix"] = 0.0
+                    p["decay"] = 0.05
+                else:
+                    p["root_hz"] = 330.0
+                    p["character"] = 0.90
+                    p["decay"] = 0.82
+                    p["mix"] = 0.72
+            elif eff == "shifter":
+                if p["mix"] > 0.25 and abs(p["shift_hz"]) > 12.0:
+                    if rng.random() < 0.55:
+                        p["mix"] = 0.0
+                        p["shift_hz"] = 0.0
+                    else:
+                        p["shift_hz"] = -p["shift_hz"]
+                else:
+                    p["shift_hz"] = 175.0
+                    p["feedback"] = 0.45
+                    p["mix"] = 0.75
             inv.append({"instance_id": item["instance_id"], "effect_type": eff, "parameters": p})
         return normalize_chain_params(inv)
     pos_effs = set(item["effect_type"] for item in pos_chain)

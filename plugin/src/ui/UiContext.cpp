@@ -65,6 +65,9 @@ bool UiContext::refresh (bool force)
     s.serverUrl = processor.getServerUrl();
     s.uploadConsent = processor.getUploadConsent();
     s.fallbackToLocal = processor.getFallbackToLocal();
+    s.explore = processor.getExplore();
+    s.deepPolish = processor.getDeepPolish();
+    s.captureEpoch = processor.getCaptureSourceEpoch();
     s.abDry = processor.isAbDry();
     s.limiterEnabled = processor.isLimiterEnabled();
     s.limiterCeilingDb = processor.getLimiterCeilingDb();
@@ -100,6 +103,7 @@ void UiContext::notifyLocalChange()
 
 void UiContext::notifyListeners()
 {
+    syncTake();
     const auto snapshot = listeners;
     for (auto* l : snapshot)
         if (std::find (listeners.begin(), listeners.end(), l) != listeners.end())
@@ -418,11 +422,55 @@ bool UiContext::canSubmit (juce::String* reason) const
     return true;
 }
 
+float UiContext::exploreValueFor (int index) noexcept
+{
+    return static_cast<float> (std::clamp (index, 0, kExploreLevels - 1)) * 0.5f;
+}
+
+int UiContext::exploreIndex() const noexcept
+{
+    return std::clamp (static_cast<int> (std::lround (current.explore * 2.0f)), 0, kExploreLevels - 1);
+}
+
+void UiContext::setExploreIndex (int index)
+{
+    processor.setExplore (exploreValueFor (index));
+    refresh (true);
+}
+
+void UiContext::setDeepPolish (bool enabled)
+{
+    processor.setDeepPolish (enabled);
+    refresh (true);
+}
+
+bool UiContext::takeMatches (const Take& take) const
+{
+    return take.valid && ! refineMode && promptText.trim().isNotEmpty() && promptText.trim() == take.prompt
+           && take.captureEpoch == current.captureEpoch && take.explore == exploreIndex();
+}
+
+void UiContext::syncTake()
+{
+    if (lastTake.valid && ! takeMatches (lastTake))
+    {
+        lastTake = {};
+        avoidChains.clear();
+    }
+}
+
+bool UiContext::varyReady() const
+{
+    return takeMatches (lastTake) && ! current.request.active;
+}
+
 void UiContext::submitPrompt()
 {
     if (! canSubmit())
         return;
+    syncTake();
     const auto text = promptText.trim().toStdString();
+    const bool vary = varyReady();
     if (refineMode && ! processor.getCaptureBuffer().isPinned())
     {
         processor.pinCurrentCapture();
@@ -430,13 +478,42 @@ void UiContext::submitPrompt()
     }
     if (current.standalone)
         processor.ensureCaptureReadyForStandalone();
-    const bool ok = refineMode ? processor.requestRefine (text) : processor.requestShape (text);
+    std::vector<engine::ChainState> avoid;
+    if (vary)
+    {
+        avoid = avoidChains;
+        if (! current.audible.composition.items.empty())
+            avoid.push_back (current.audible);
+        if (avoid.size() > engine::AnalyzeRequest::kMaxAvoidChains)
+            avoid.erase (avoid.begin(), avoid.end() - static_cast<std::ptrdiff_t> (engine::AnalyzeRequest::kMaxAvoidChains));
+    }
+    const bool ok = refineMode ? processor.requestRefine (text) : processor.requestShape (text, avoid);
     if (ok)
     {
         submittedPromptText = promptText;
         historyCursor = -1;
+        avoidChains = refineMode ? std::vector<engine::ChainState> {} : std::move (avoid);
+        lastTake = {};
+        if (! refineMode)
+            rememberTake();
     }
     refresh (true);
+}
+
+void UiContext::rememberTake()
+{
+    lastTake.prompt = promptText.trim();
+    lastTake.captureEpoch = processor.getCaptureSourceEpoch();
+    lastTake.explore = exploreIndex();
+    lastTake.valid = true;
+}
+
+void UiContext::rememberTakeForTesting()
+{
+    refresh (true);
+    avoidChains.clear();
+    rememberTake();
+    notifyListeners();
 }
 
 void UiContext::acceptPreview()

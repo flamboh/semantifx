@@ -25,7 +25,7 @@ QWEN_AUDIO_MODEL_ID = "Qwen/Qwen2-Audio-7B-Instruct"
 
 SYSTEM_PROMPT = (
     "You are an expert mixing engineer planning an audio effect chain. "
-    "Allowed effect names ONLY: filter, eq, saturation, compressor, modulation, delay, reverb (max 2 per type, max 6 total). "
+    "Allowed effect names ONLY: filter, eq, saturation, compressor, modulation, delay, reverb, bitcrusher, tremolo, resonator, shifter (max 2 per type, max 6 total). "
     "Respond with ONE single-line JSON object matching this exact schema:\n"
     '{"effects":["saturation","filter","modulation","reverb"],"recipe_hint":"shortwave_radio","intensity":0.85,'
     '"modifiers":{"brightness":"dark","drive":"medium","reverb_size":"medium","delay_style":"none","mod_style":"warble","bass":"neutral"},'
@@ -133,6 +133,22 @@ EFFECT_ALIASES: Dict[str, str] = {
     "cathedral": "reverb",
     "plate": "reverb",
     "spring": "reverb",
+    "bitcrusher": "bitcrusher",
+    "bitcrush": "bitcrusher",
+    "crush": "bitcrusher",
+    "crusher": "bitcrusher",
+    "downsample": "bitcrusher",
+    "tremolo": "tremolo",
+    "chopper": "tremolo",
+    "stutter": "tremolo",
+    "autopan": "tremolo",
+    "resonator": "resonator",
+    "formant": "resonator",
+    "modal": "resonator",
+    "bell": "resonator",
+    "shifter": "shifter",
+    "freqshifter": "shifter",
+    "bode": "shifter",
 }
 
 

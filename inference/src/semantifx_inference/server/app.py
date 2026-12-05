@@ -35,6 +35,10 @@ def _gpu_inventory() -> List[Dict[str, Any]]:
     return items
 
 
+def _clamp_explore(val: float) -> float:
+    return max(0.0, min(1.0, float(val)))
+
+
 def create_app(
     runtime_mode: str = "local",
     device: Optional[str] = None,
@@ -80,7 +84,7 @@ def create_app(
         state["warm"] = True
         yield
 
-    app = FastAPI(title="SemantiFX v2 Engine", version="2.2.0", lifespan=_lifespan)
+    app = FastAPI(title="SemantiFX v2 Engine", version="2.3.0", lifespan=_lifespan)
 
     @app.get("/health")
     async def health() -> Dict[str, Any]:
@@ -121,35 +125,51 @@ def create_app(
             sample_rate=req.sample_rate,
             channels=req.channels,
         )
+        explore_clamped = _clamp_explore(req.explore)
         async with state["analysis_sem"]:
             if hasattr(eng, "analyze_async"):
                 steps = req.steps if req.steps is not None else 16
-                res = await eng.analyze_async(
-                    audio=audio,
-                    prompt=req.prompt,
-                    sr=sr,
-                    mode=req.mode,
-                    current_chain=req.current_chain,
-                    capture_id=req.capture_id or None,
-                    optimize=req.optimize,
-                    steps=steps,
-                )
+                sig = inspect.signature(eng.analyze_async)
+                kwargs: Dict[str, Any] = {
+                    "audio": audio,
+                    "prompt": req.prompt,
+                    "sr": sr,
+                    "mode": req.mode,
+                    "current_chain": req.current_chain,
+                    "capture_id": req.capture_id or None,
+                    "optimize": req.optimize,
+                    "steps": steps,
+                }
+                if "explore" in sig.parameters:
+                    kwargs["explore"] = explore_clamped
+                if "deep_polish" in sig.parameters:
+                    kwargs["deep_polish"] = bool(req.deep_polish)
+                if "polish_steps" in sig.parameters:
+                    kwargs["polish_steps"] = 6 if req.deep_polish else 0
+                if "avoid_chains" in sig.parameters:
+                    kwargs["avoid_chains"] = req.avoid_chains
+                res = await eng.analyze_async(**kwargs)
             else:
                 steps = req.steps if req.steps is not None else 8
                 loop = asyncio.get_running_loop()
-                res = await loop.run_in_executor(
-                    None,
-                    lambda: eng.analyze(
-                        audio=audio,
-                        prompt=req.prompt,
-                        sr=sr,
-                        mode=req.mode,
-                        current_chain=req.current_chain,
-                        capture_id=req.capture_id or None,
-                        optimize=req.optimize,
-                        refine_steps=steps,
-                    ),
-                )
+                sig = inspect.signature(eng.analyze)
+                sync_kwargs: Dict[str, Any] = {
+                    "audio": audio,
+                    "prompt": req.prompt,
+                    "sr": sr,
+                    "mode": req.mode,
+                    "current_chain": req.current_chain,
+                    "capture_id": req.capture_id or None,
+                    "optimize": req.optimize,
+                    "refine_steps": steps,
+                }
+                if "explore" in sig.parameters:
+                    sync_kwargs["explore"] = explore_clamped
+                if "deep_polish" in sig.parameters:
+                    sync_kwargs["deep_polish"] = bool(req.deep_polish)
+                if "avoid_chains" in sig.parameters:
+                    sync_kwargs["avoid_chains"] = req.avoid_chains
+                res = await loop.run_in_executor(None, lambda: eng.analyze(**sync_kwargs))
         return AnalyzeResponseV2(
             request_id=req.request_id,
             capture_id=req.capture_id,
@@ -218,6 +238,7 @@ def create_app(
                     sample_rate=req.sample_rate,
                     channels=req.channels,
                 )
+                explore_clamped = _clamp_explore(req.explore)
                 sem: asyncio.Semaphore = state["analysis_sem"]
                 if sem.locked():
                     await _send_evt({"type": "stage", "stage": "queued"})
@@ -238,6 +259,14 @@ def create_app(
                             "steps": steps,
                             "event_cb": _send_evt,
                         }
+                        if "explore" in sig.parameters:
+                            kwargs["explore"] = explore_clamped
+                        if "deep_polish" in sig.parameters:
+                            kwargs["deep_polish"] = bool(req.deep_polish)
+                        if "polish_steps" in sig.parameters:
+                            kwargs["polish_steps"] = 6 if req.deep_polish else 0
+                        if "avoid_chains" in sig.parameters:
+                            kwargs["avoid_chains"] = req.avoid_chains
                         if "cancel_check" in sig.parameters:
                             kwargs["cancel_check"] = cancel_evt.is_set
                         res = await eng.analyze_async(**kwargs)
@@ -261,6 +290,12 @@ def create_app(
                             "refine_steps": steps,
                             "event_cb": _sync_cb,
                         }
+                        if "explore" in sig.parameters:
+                            sync_kwargs["explore"] = explore_clamped
+                        if "deep_polish" in sig.parameters:
+                            sync_kwargs["deep_polish"] = bool(req.deep_polish)
+                        if "avoid_chains" in sig.parameters:
+                            sync_kwargs["avoid_chains"] = req.avoid_chains
                         if "cancel_check" in sig.parameters:
                             sync_kwargs["cancel_check"] = cancel_evt.is_set
                         res = await loop.run_in_executor(None, lambda: eng.analyze(**sync_kwargs))

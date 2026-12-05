@@ -3,14 +3,14 @@ import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..dsp.chain import PARAM_SPECS, default_parameters, neutral_parameters
-from ..ml.param_codec import normalize_chain_params
+from ..ml.param_codec import EFFECT_ORDER, normalize_chain_params
 
 
 _STRUCTURAL_CHANGE_PATTERNS = (
-    r"\badd\s+(?:a\s+|an\s+|some\s+|the\s+)?(?:filter|eq|equalizer|saturation|distortion|overdrive|fuzz|drive|compressor|compression|comp|modulation|chorus|flanger|vibrato|warble|delay|echo|slapback|reverb|hall|room|plate|cathedral)\b",
-    r"\binsert\s+(?:a\s+|an\s+|some\s+)?(?:filter|eq|saturation|distortion|compressor|modulation|chorus|delay|echo|reverb)\b",
-    r"\b(?:remove|delete|drop|strip|kill|bypass|without)\s+(?:the\s+|all\s+)?(?:filter|eq|equalizer|saturation|distortion|overdrive|fuzz|drive|compressor|compression|comp|modulation|chorus|flanger|delay|echo|reverb)\b",
-    r"\bno\s+(?:filter|eq|equalizer|saturation|distortion|overdrive|fuzz|compressor|compression|modulation|chorus|flanger|delay|echo|reverb)\b",
+    r"\badd\s+(?:a\s+|an\s+|some\s+|the\s+)?(?:filter|eq|equalizer|saturation|distortion|overdrive|fuzz|drive|compressor|compression|comp|modulation|chorus|flanger|vibrato|warble|delay|echo|slapback|reverb|hall|room|plate|cathedral|bitcrusher|crush|bitcrush|tremolo|chop|stutter|resonator|bell|formant|shifter|freq(?:uency)?\s*shifter)\b",
+    r"\binsert\s+(?:a\s+|an\s+|some\s+)?(?:filter|eq|saturation|distortion|compressor|modulation|chorus|delay|echo|reverb|bitcrusher|tremolo|resonator|shifter)\b",
+    r"\b(?:remove|delete|drop|strip|kill|bypass|without)\s+(?:the\s+|all\s+)?(?:filter|eq|equalizer|saturation|distortion|overdrive|fuzz|drive|compressor|compression|comp|modulation|chorus|flanger|delay|echo|reverb|bitcrusher|crush|tremolo|resonator|shifter)\b",
+    r"\bno\s+(?:filter|eq|equalizer|saturation|distortion|overdrive|fuzz|compressor|compression|modulation|chorus|flanger|delay|echo|reverb|bitcrusher|tremolo|resonator|shifter)\b",
     r"\b(?:swap|replace|reorder|move)\b",
 )
 
@@ -84,6 +84,18 @@ def _ensure_slot(
     elif effect_type == "compressor":
         params = default_parameters("compressor")
         params["mix"] = 0.80
+    elif effect_type == "bitcrusher":
+        params = default_parameters("bitcrusher")
+        params["mix"] = 0.65
+    elif effect_type == "tremolo":
+        params = default_parameters("tremolo")
+        params["depth"] = 0.60
+    elif effect_type == "resonator":
+        params = default_parameters("resonator")
+        params["mix"] = 0.50
+    elif effect_type == "shifter":
+        params = default_parameters("shifter")
+        params["mix"] = 0.50
     used = {item.get("instance_id") for item in chain}
     inst_id = "%s-1" % effect_type if ("%s-1" % effect_type) not in used else "%s-2" % effect_type
     slot = {
@@ -92,11 +104,11 @@ def _ensure_slot(
         "bypassed": False,
         "parameters": params,
     }
-    order = ["filter", "eq", "saturation", "compressor", "modulation", "delay", "reverb"]
-    target_rank = order.index(effect_type)
+    order_rank = {eff: idx for idx, eff in enumerate(EFFECT_ORDER)}
+    target_rank = order_rank.get(effect_type, len(order_rank))
     insert_at = len(chain)
     for idx, existing in enumerate(chain):
-        if order.index(existing["effect_type"]) > target_rank:
+        if order_rank.get(existing["effect_type"], len(order_rank)) > target_rank:
             insert_at = idx
             break
     chain.insert(insert_at, slot)
@@ -287,5 +299,75 @@ def apply_refine_heuristics(
                 dly["parameters"]["mix"] = _clamp_param("delay", "mix", dly["parameters"]["mix"] * (0.50 ** s))
                 dly["parameters"]["feedback"] = _clamp_param("delay", "feedback", dly["parameters"]["feedback"] * (0.65 ** s))
             applied.append("reduced delay")
+
+    if any(k in p for k in ("more crush", "more bitcrush", "add bitcrusher", "add crush", "more 8-bit", "crushed")):
+        bc = _ensure_slot(chain, "bitcrusher", allow_struct)
+        if bc is not None:
+            bc["parameters"]["bit_depth"] = _clamp_param("bitcrusher", "bit_depth", bc["parameters"]["bit_depth"] - 2.0 * s)
+            bc["parameters"]["downsample"] = _clamp_param("bitcrusher", "downsample", bc["parameters"]["downsample"] * (1.5 ** s))
+            bc["parameters"]["mix"] = _clamp_param("bitcrusher", "mix", bc["parameters"]["mix"] + 0.15 * s)
+            applied.append("deeper bitcrusher grit")
+
+    if any(k in p for k in ("less crush", "less bitcrush", "remove bitcrusher", "no bitcrusher")):
+        bc = _find_slot(chain, "bitcrusher")
+        if bc is not None:
+            if allow_struct and ("remove bitcrusher" in p or "no bitcrusher" in p):
+                chain = [c for c in chain if c["effect_type"] != "bitcrusher"]
+            else:
+                bc["parameters"]["mix"] = _clamp_param("bitcrusher", "mix", bc["parameters"]["mix"] * (0.55 ** s))
+                bc["parameters"]["bit_depth"] = _clamp_param("bitcrusher", "bit_depth", bc["parameters"]["bit_depth"] + 2.5 * s)
+            applied.append("lighter bitcrush")
+
+    if any(k in p for k in ("more tremolo", "add tremolo", "more chop", "more stutter", "faster tremolo")):
+        tr = _ensure_slot(chain, "tremolo", allow_struct)
+        if tr is not None:
+            tr["parameters"]["depth"] = _clamp_param("tremolo", "depth", tr["parameters"]["depth"] + 0.18 * s)
+            if "faster" in p or "chop" in p:
+                tr["parameters"]["rate_hz"] = _clamp_param("tremolo", "rate_hz", tr["parameters"]["rate_hz"] * (1.35 ** s))
+            applied.append("stronger tremolo modulation")
+
+    if any(k in p for k in ("less tremolo", "less chop", "less stutter", "remove tremolo", "no tremolo")):
+        tr = _find_slot(chain, "tremolo")
+        if tr is not None:
+            if allow_struct and ("remove tremolo" in p or "no tremolo" in p):
+                chain = [c for c in chain if c["effect_type"] != "tremolo"]
+            else:
+                tr["parameters"]["depth"] = _clamp_param("tremolo", "depth", tr["parameters"]["depth"] * (0.55 ** s))
+            applied.append("gentler tremolo")
+
+    if any(k in p for k in ("more resonator", "add resonator", "more metallic", "more bell", "more resonant")):
+        rs = _ensure_slot(chain, "resonator", allow_struct)
+        if rs is not None:
+            rs["parameters"]["mix"] = _clamp_param("resonator", "mix", rs["parameters"]["mix"] + 0.16 * s)
+            rs["parameters"]["decay"] = _clamp_param("resonator", "decay", rs["parameters"]["decay"] + 0.10 * s)
+            applied.append("stronger modal resonance")
+
+    if any(k in p for k in ("less resonator", "less metallic", "remove resonator", "no resonator")):
+        rs = _find_slot(chain, "resonator")
+        if rs is not None:
+            if allow_struct and ("remove resonator" in p or "no resonator" in p):
+                chain = [c for c in chain if c["effect_type"] != "resonator"]
+            else:
+                rs["parameters"]["mix"] = _clamp_param("resonator", "mix", rs["parameters"]["mix"] * (0.55 ** s))
+            applied.append("reduced resonance")
+
+    if any(k in p for k in ("more shifter", "add shifter", "more alien", "shift higher", "shift lower")):
+        sh = _ensure_slot(chain, "shifter", allow_struct)
+        if sh is not None:
+            sh["parameters"]["mix"] = _clamp_param("shifter", "mix", sh["parameters"]["mix"] + 0.16 * s)
+            if "lower" in p:
+                sh["parameters"]["shift_hz"] = _clamp_param("shifter", "shift_hz", sh["parameters"]["shift_hz"] - 55.0 * s)
+            elif "higher" in p:
+                sh["parameters"]["shift_hz"] = _clamp_param("shifter", "shift_hz", sh["parameters"]["shift_hz"] + 55.0 * s)
+            applied.append("shifted frequency character")
+
+    if any(k in p for k in ("less shifter", "remove shifter", "no shifter")):
+        sh = _find_slot(chain, "shifter")
+        if sh is not None:
+            if allow_struct and ("remove shifter" in p or "no shifter" in p):
+                chain = [c for c in chain if c["effect_type"] != "shifter"]
+            else:
+                sh["parameters"]["mix"] = _clamp_param("shifter", "mix", sh["parameters"]["mix"] * (0.55 ** s))
+            applied.append("reduced frequency shift")
 
     return normalize_chain_params(chain), applied

@@ -274,6 +274,11 @@ bool SemantiFXAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
             context.acceptPreview();
             return true;
         }
+        if (! mods.isAnyModifierKeyDown() && context.varyReady())
+        {
+            context.submitPrompt();
+            return true;
+        }
         if (! mods.isAnyModifierKeyDown() && context.previewReady()
             && context.promptText.trim() == context.submittedPromptText.trim())
         {

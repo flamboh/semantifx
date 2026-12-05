@@ -22,6 +22,10 @@ set(SEMANTIFX_DSP_SOURCES
   src/dsp/ModulationEffect.cpp
   src/dsp/DelayEffect.cpp
   src/dsp/ReverbEffect.cpp
+  src/dsp/BitcrusherEffect.cpp
+  src/dsp/TremoloEffect.cpp
+  src/dsp/ResonatorEffect.cpp
+  src/dsp/ShifterEffect.cpp
   src/dsp/EffectFactory.cpp
   src/engine/ChainEngine.cpp
   src/engine/EditorModel.cpp

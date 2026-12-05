@@ -21,10 +21,13 @@ public:
     SubmitButton();
     void setBusy (bool isBusy, double phase);
     bool isBusy() const noexcept { return busy; }
+    void setVary (bool shouldVary);
+    bool isVary() const noexcept { return vary; }
     void paintButton (juce::Graphics& g, bool highlighted, bool down) override;
 
 private:
     bool busy { false };
+    bool vary { false };
     double pulse { 0.0 };
 };
 
@@ -72,6 +75,7 @@ private:
 
     UiContext& ctx;
     PillSegments modePill { juce::StringArray { "Shape", "Refine" } };
+    PillSegments explorePill { juce::StringArray { "Faithful", "Creative", "Wild" } };
     IconButton undoButton { "Undo", glyphs::undo() };
     IconButton redoButton { "Redo", glyphs::redo() };
     PillSegments abPill { juce::StringArray { "A", "B" } };

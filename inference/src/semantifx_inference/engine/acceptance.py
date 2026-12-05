@@ -13,6 +13,15 @@ from ..dsp.chain import (
 )
 from ..ml.clap_frontend import CLAP_SAMPLE_RATE
 from ..ml.fx_clap import FXClapModel
+from ..ml.param_codec import chain_distance
+
+
+def explore_objective_weights(explore: float = 0.0) -> Tuple[float, float, float]:
+    e = max(0.0, min(1.0, float(explore)))
+    fx_w = 0.55 - 0.35 * e
+    van_w = 0.45 + 0.35 * e
+    reg_scale = 1.0 - 0.65 * e
+    return float(fx_w), float(van_w), float(reg_scale)
 
 
 def _lr_correlation(stereo: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
@@ -240,8 +249,12 @@ def score_candidates_independent(
     sr: int = CLAP_SAMPLE_RATE,
     prior_sources: Tuple[str, ...] = ("prior_instant", "qwen_seed", "refine_seed"),
     accept_margin: float = 0.012,
-    fx_weight: float = 0.55,
-    vanilla_weight: float = 0.45,
+    fx_weight: Optional[float] = None,
+    vanilla_weight: Optional[float] = None,
+    explore: float = 0.0,
+    avoid_chains: Optional[Sequence[Sequence[Mapping[str, Any]]]] = None,
+    repulsion_weight: float = 0.16,
+    relevance_floor_drop: float = 0.09,
     dry_fx_emb: Optional[torch.Tensor] = None,
     dry_mel: Optional[torch.Tensor] = None,
     dry_corr: Optional[float] = None,
@@ -250,6 +263,11 @@ def score_candidates_independent(
 ) -> Dict[str, Any]:
     if not candidates:
         raise ValueError("candidates must be non-empty")
+
+    exp_fx_w, exp_van_w, _reg_s = explore_objective_weights(explore)
+    eff_fx_w = exp_fx_w if fx_weight is None else float(fx_weight)
+    eff_van_w = exp_van_w if vanilla_weight is None else float(vanilla_weight)
+    avoid_list = [ch for ch in (avoid_chains or []) if ch is not None]
 
     device = fx_clap.device
     dry, _ = ensure_stereo_batch(dry_audio.to(device=device, dtype=torch.float32))
@@ -263,6 +281,14 @@ def score_candidates_independent(
 
     k = len(candidates)
     chains_only = [ch for _src, ch in candidates]
+    min_avoid_dists: List[float] = []
+    for ch in chains_only:
+        if avoid_list:
+            d_min = min(chain_distance(ch, av) for av in avoid_list)
+            min_avoid_dists.append(float(d_min))
+        else:
+            min_avoid_dists.append(1.0)
+
     wet_batch = _batch_render_chains(dry, sr, chains_only, fast=fast_dsp)
     penalties, issues_all, ab_dbs = _batch_acoustic_metrics(dry, wet_batch, dry_corr=dry_corr)
 
@@ -271,7 +297,8 @@ def score_candidates_independent(
     wet_mels = fx_clap.frontend(wet_clamped)
 
     z_dry_k = z_dry.expand(k, -1)
-    use_two_stage = (device.type == "mps" and k > 2) if two_stage_mps is None else (bool(two_stage_mps) and k > 2)
+    default_two_stage = (device.type == "mps") and (k > 2) and (float(explore) < 0.25) and (not avoid_list)
+    use_two_stage = default_two_stage if two_stage_mps is None else (bool(two_stage_mps) and k > 2)
 
     if use_two_stage:
         z_fx, z_wet = fx_clap.encode_mel_delta(wet_mels, dry_emb=z_dry_k)
@@ -281,6 +308,15 @@ def score_candidates_independent(
         prelim = [float(fx_cos_list[i]) - float(penalties[i]) for i in range(k)]
         ranked_idx = sorted(range(k), key=lambda i: prelim[i], reverse=True)
         eval_set = list(ranked_idx[:2])
+        if avoid_list:
+            distinct_ranked = sorted(
+                range(k),
+                key=lambda i: prelim[i] + repulsion_weight * min(min_avoid_dists[i], 0.55) - (0.30 if min_avoid_dists[i] < 0.06 else 0.0),
+                reverse=True,
+            )
+            for di in distinct_ranked[:2]:
+                if di not in eval_set:
+                    eval_set.append(di)
         seed_indices = [i for i, (src, _ch) in enumerate(candidates) if src in prior_sources]
         if seed_indices:
             best_seed_idx = max(seed_indices, key=lambda i: prelim[i])
@@ -293,13 +329,13 @@ def score_candidates_independent(
         van_map: Dict[int, float] = {idx: float(val) for idx, val in zip(eval_set, van_top_list)}
 
         eval_ensembles = [
-            fx_weight * float(fx_cos_list[i]) + vanilla_weight * van_map[i] - float(penalties[i])
+            eff_fx_w * float(fx_cos_list[i]) + eff_van_w * van_map[i] - float(penalties[i])
             for i in eval_set
         ]
         floor_score = min(eval_ensembles) - 1.0
         van_cos_list = [van_map.get(i, 0.0) for i in range(k)]
         ensemble_list = [
-            (fx_weight * float(fx_cos_list[i]) + vanilla_weight * van_map[i] - float(penalties[i]))
+            (eff_fx_w * float(fx_cos_list[i]) + eff_van_w * van_map[i] - float(penalties[i]))
             if i in van_map
             else (floor_score + 0.01 * prelim[i])
             for i in range(k)
@@ -310,12 +346,17 @@ def score_candidates_independent(
         wet_cos_list = (z_wet.float() * z_txt).sum(dim=-1).cpu().tolist()
         van_cos_list = (z_van.float() * z_txt).sum(dim=-1).cpu().tolist()
         ensemble_list = [
-            fx_weight * float(fx_cos_list[i]) + vanilla_weight * float(van_cos_list[i]) - float(penalties[i])
+            eff_fx_w * float(fx_cos_list[i]) + eff_van_w * float(van_cos_list[i]) - float(penalties[i])
             for i in range(k)
         ]
 
     evaluated: List[Dict[str, Any]] = []
     for idx, (source_name, chain) in enumerate(candidates):
+        d_av = min_avoid_dists[idx]
+        sel_score = float(ensemble_list[idx])
+        if avoid_list:
+            dup_pen = 0.35 if d_av < 0.06 else 0.0
+            sel_score = sel_score + repulsion_weight * min(d_av, 0.55) - dup_pen
         evaluated.append(
             {
                 "index": idx,
@@ -327,6 +368,8 @@ def score_candidates_independent(
                 "sanity_penalty": float(penalties[idx]),
                 "sanity_issues": issues_all[idx],
                 "ensemble_score": float(ensemble_list[idx]),
+                "selection_score": float(sel_score),
+                "min_avoid_distance": float(d_av),
                 "ab_makeup_db": float(ab_dbs[idx]),
                 "is_unoptimized_seed": source_name in prior_sources,
             }
@@ -334,22 +377,37 @@ def score_candidates_independent(
 
     seed_items = [e for e in evaluated if e["is_unoptimized_seed"]]
     best_seed = max(seed_items, key=lambda x: x["ensemble_score"]) if seed_items else evaluated[0]
-    best_overall = max(evaluated, key=lambda x: x["ensemble_score"])
 
-    if (
-        not best_overall["is_unoptimized_seed"]
-        and best_overall["sanity_penalty"] == 0.0
-        and best_overall["ensemble_score"] >= best_seed["ensemble_score"] + accept_margin
-    ):
-        winner = best_overall
-        accepted_optimization = True
+    if avoid_list:
+        clean_items = [e for e in evaluated if e["sanity_penalty"] == 0.0]
+        pool = clean_items if clean_items else evaluated
+        best_clean_ens = max(e["ensemble_score"] for e in pool)
+        rel_floor = best_clean_ens - float(relevance_floor_drop)
+        eligible = [e for e in pool if e["ensemble_score"] >= rel_floor]
+        if not eligible:
+            eligible = pool
+        distinct_eligible = [e for e in eligible if e["min_avoid_distance"] >= 0.06]
+        pick_pool = distinct_eligible if distinct_eligible else eligible
+        winner = max(pick_pool, key=lambda x: x["selection_score"])
+        accepted_optimization = not winner["is_unoptimized_seed"]
     else:
-        winner = best_seed
-        accepted_optimization = False
+        best_overall = max(evaluated, key=lambda x: x["ensemble_score"])
+        if (
+            not best_overall["is_unoptimized_seed"]
+            and best_overall["sanity_penalty"] == 0.0
+            and best_overall["ensemble_score"] >= best_seed["ensemble_score"] + accept_margin
+        ):
+            winner = best_overall
+            accepted_optimization = True
+        else:
+            winner = best_seed
+            accepted_optimization = False
 
     return {
         "winner": winner,
         "best_seed": best_seed,
         "accepted_optimization": accepted_optimization,
         "candidates": evaluated,
+        "fx_weight": eff_fx_w,
+        "vanilla_weight": eff_van_w,
     }

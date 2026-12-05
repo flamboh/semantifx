@@ -571,6 +571,7 @@ std::string EditorModel::escapeJsonString (std::string_view s)
 std::string EditorModel::serializeChainJson (const ChainState& state)
 {
     std::ostringstream os;
+    os.imbue (std::locale::classic());
     os << "[";
     for (std::size_t i = 0; i < state.composition.items.size(); ++i)
     {

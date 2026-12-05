@@ -23,6 +23,189 @@ juce::String meterText (float db)
         return juce::String::fromUTF8 ("\xe2\x88\x92\xe2\x88\x9e");
     return format::db (db, false, 1);
 }
+
+constexpr float kMinTileWidth = 100.0f;
+constexpr float kMaxTileWidth = 184.0f;
+constexpr float kEdgeFade = 40.0f;
+constexpr float kAutoScrollZone = 44.0f;
+constexpr float kAutoScrollMaxSpeed = 720.0f;
+
+juce::Font tileNameFont (bool normal)
+{
+    return fonts::ui (normal ? 13.0f : 12.5f, fonts::Weight::medium);
+}
+
+class AddEffectPopover final : public juce::Component,
+                               public juce::TooltipClient
+{
+public:
+    static constexpr int kWidth = 320;
+    static constexpr float kLabelH = 26.0f;
+    static constexpr float kCellH = 34.0f;
+    static constexpr float kCellGap = 4.0f;
+    static constexpr float kSectionGap = 10.0f;
+
+    AddEffectPopover (UiContext& context, int insert) : ctx (context), insertIndex (insert)
+    {
+        setWantsKeyboardFocus (true);
+        setTitle ("Add effect");
+        for (int type = 0; type < static_cast<int> (protocol::kEffectTypeCount); ++type)
+            cells.push_back ({ type, {} });
+        layoutCells();
+        setSize (kWidth, static_cast<int> (std::ceil (contentHeight)));
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& c = pal();
+        const auto labelFont = fonts::ui (12.0f, fonts::Weight::medium);
+        drawText (g, "Studio", studioLabel, labelFont, c.onSurfaceVariant);
+        drawText (g, "Creative", creativeLabel, labelFont, c.onSurfaceVariant);
+        drawHLine (g, creativeLabel.getY() - kSectionGap * 0.5f, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
+        for (int i = 0; i < static_cast<int> (cells.size()); ++i)
+        {
+            const auto& cell = cells[static_cast<std::size_t> (i)];
+            const bool enabled = ctx.canAddType (cell.type);
+            const bool hot = enabled && i == hovered;
+            if (hot)
+            {
+                g.setColour (c.onSurface.withAlpha (0.08f));
+                g.fillRoundedRectangle (cell.bounds, 12.0f);
+            }
+            if (i == focused && hasKeyboardFocus (false))
+                drawFocusRing (g, cell.bounds.reduced (2.0f), 10.0f);
+            const auto ink = enabled ? c.onSurface : c.onSurface.withAlpha (0.38f);
+            const auto iconInk = enabled ? (hot ? c.onSurface : c.onSurfaceVariant) : c.onSurfaceVariant.withAlpha (0.38f);
+            drawGlyph (g, glyphs::effect (cell.type), { cell.bounds.getX() + 12.0f, cell.bounds.getCentreY() - 8.0f, 16.0f, 16.0f },
+                       iconInk, 1.4f);
+            drawText (g, identityFor (cell.type).name, cell.bounds.withTrimmedLeft (38.0f).withTrimmedRight (8.0f),
+                      fonts::ui (13.0f, fonts::Weight::medium), ink);
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int i = cellAt (e.position);
+        if (i != hovered)
+        {
+            hovered = i;
+            setMouseCursor (i >= 0 && ctx.canAddType (cells[static_cast<std::size_t> (i)].type)
+                                ? juce::MouseCursor::PointingHandCursor
+                                : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        hovered = -1;
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        trigger (cellAt (e.position));
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        const int n = static_cast<int> (cells.size());
+        int next = focused < 0 ? 0 : focused;
+        if (key == juce::KeyPress::rightKey)
+            next = std::min (n - 1, next + 1);
+        else if (key == juce::KeyPress::leftKey)
+            next = std::max (0, next - 1);
+        else if (key == juce::KeyPress::downKey)
+            next = std::min (n - 1, next + 2);
+        else if (key == juce::KeyPress::upKey)
+            next = std::max (0, next - 2);
+        else if (key == juce::KeyPress::returnKey || key == juce::KeyPress::spaceKey)
+        {
+            trigger (focused);
+            return true;
+        }
+        else
+            return false;
+        focused = next;
+        repaint();
+        return true;
+    }
+
+    juce::String getTooltip() override
+    {
+        const int i = cellAt (getMouseXYRelative().toFloat());
+        if (i < 0)
+            return {};
+        const int type = cells[static_cast<std::size_t> (i)].type;
+        if (! ctx.canAddType (type))
+            return juce::String ("Two ") + juce::String (identityFor (type).name).toLowerCase() + " effects are already in the chain";
+        return identityFor (type).blurb;
+    }
+
+private:
+    struct Cell
+    {
+        int type;
+        juce::Rectangle<float> bounds;
+    };
+
+    void layoutCells()
+    {
+        const float w = static_cast<float> (kWidth);
+        const float colW = (w - kCellGap) * 0.5f;
+        float y = 0.0f;
+        studioLabel = { 10.0f, y, w - 20.0f, kLabelH };
+        y += kLabelH;
+        auto place = [&] (int first, int count)
+        {
+            for (int k = 0; k < count; ++k)
+            {
+                const int col = k % 2;
+                const int row = k / 2;
+                cells[static_cast<std::size_t> (first + k)].bounds
+                    = { static_cast<float> (col) * (colW + kCellGap), y + static_cast<float> (row) * (kCellH + kCellGap), colW, kCellH };
+            }
+            const int rows = (count + 1) / 2;
+            y += static_cast<float> (rows) * kCellH + static_cast<float> (rows - 1) * kCellGap;
+        };
+        place (0, 7);
+        y += kSectionGap + 2.0f;
+        creativeLabel = { 10.0f, y, w - 20.0f, kLabelH };
+        y += kLabelH;
+        place (7, static_cast<int> (protocol::kEffectTypeCount) - 7);
+        contentHeight = y + 2.0f;
+    }
+
+    int cellAt (juce::Point<float> p) const
+    {
+        for (int i = 0; i < static_cast<int> (cells.size()); ++i)
+            if (cells[static_cast<std::size_t> (i)].bounds.contains (p))
+                return i;
+        return -1;
+    }
+
+    void trigger (int index)
+    {
+        if (index < 0 || index >= static_cast<int> (cells.size()))
+            return;
+        const int type = cells[static_cast<std::size_t> (index)].type;
+        if (! ctx.canAddType (type) || ctx.editsLocked())
+            return;
+        auto* c = &ctx;
+        const int insert = insertIndex;
+        c->overlay.dismiss();
+        c->addEffect (type, insert);
+    }
+
+    UiContext& ctx;
+    int insertIndex { -1 };
+    std::vector<Cell> cells;
+    juce::Rectangle<float> studioLabel;
+    juce::Rectangle<float> creativeLabel;
+    float contentHeight { 0.0f };
+    int hovered { -1 };
+    int focused { -1 };
+};
 }
 
 ChainRail::ChainRail (UiContext& context)
@@ -47,13 +230,43 @@ void ChainRail::uiStateChanged()
 {
     if (! dragging)
         rebuild();
+    const int sel = ctx.state().selectedSlot;
+    if (sel != revealedSlot)
+    {
+        revealedSlot = sel;
+        revealSlot (sel, ctx.reducedMotion);
+    }
     repaint();
 }
 
 void ChainRail::animationTick (double dtSeconds, bool liveFrame)
 {
+    const float dt = static_cast<float> (std::clamp (dtSeconds, 0.0, 0.1));
+    bool moved = false;
+    if (dragging && std::abs (autoScrollSpeed) > 0.0f)
+        setScrollTarget (scrollTarget + autoScrollSpeed * dt, false);
+    if (std::abs (scrollTarget - scrollX) > 0.25f)
+    {
+        scrollX = ctx.reducedMotion ? scrollTarget : scrollX + (scrollTarget - scrollX) * std::min (1.0f, dt * 16.0f);
+        moved = true;
+    }
+    else if (std::abs (scrollTarget - scrollX) > 0.0f)
+    {
+        scrollX = scrollTarget;
+        moved = true;
+    }
+    if (moved)
+    {
+        layoutTiles();
+        if (dragging)
+            updateDropGap();
+    }
     if (! liveFrame)
+    {
+        if (moved)
+            repaint();
         return;
+    }
     updateMeters (dtSeconds);
     repaint();
 }
@@ -95,34 +308,102 @@ void ChainRail::resized()
     layoutTiles();
 }
 
+float ChainRail::minimumTileWidth() const
+{
+    float widest = 0.0f;
+    for (const auto& t : tiles)
+        widest = std::max (widest, fonts::textWidth (tileNameFont (false), ctx.slotShortName (t.slot)));
+    return std::clamp (std::ceil (widest) + 52.0f, kMinTileWidth, 150.0f);
+}
+
+juce::Rectangle<float> ChainRail::viewport() const noexcept
+{
+    return viewArea;
+}
+
 void ChainRail::layoutTiles()
 {
     const float w = static_cast<float> (getWidth());
     const float left = kGutter + kMeterInset;
     const float right = w - kGutter - kMeterInset;
-    const float area = std::max (0.0f, right - left);
     const int n = static_cast<int> (tiles.size());
     showAdd = n < slots::kMaxChainLength;
 
-    density = n <= 6 ? Density::normal : (n <= 10 ? Density::compact : Density::mini);
-    gap = density == Density::normal ? 10.0f : (density == Density::compact ? 8.0f : 6.0f);
-    const float addW = density == Density::normal ? 52.0f : (density == Density::compact ? 44.0f : 36.0f);
+    gap = n <= 6 ? 10.0f : 7.0f;
+    const float addW = n <= 6 ? 52.0f : 44.0f;
     const float addSpace = showAdd ? addW + (n > 0 ? gap : 0.0f) : 0.0f;
-    tileWidth = n > 0 ? std::min (184.0f, (area - addSpace - gap * static_cast<float> (n - 1)) / static_cast<float> (n)) : 0.0f;
-    if (density == Density::normal && tileWidth < 118.0f)
-        density = Density::compact;
-    if (density == Density::compact && tileWidth < 74.0f)
-        density = Density::mini;
+    const float viewW = std::max (0.0f, right - left - addSpace);
+    const float natural = n > 0 ? (viewW - gap * static_cast<float> (n - 1)) / static_cast<float> (n) : 0.0f;
+    tileWidth = n > 0 ? std::clamp (natural, minimumTileWidth(), kMaxTileWidth) : 0.0f;
+    const float content = n > 0 ? tileWidth * static_cast<float> (n) + gap * static_cast<float> (n - 1) : 0.0f;
+    maxScroll = std::max (0.0f, content - viewW);
+    scrollTarget = std::clamp (scrollTarget, 0.0f, maxScroll);
+    scrollX = std::clamp (scrollX, 0.0f, maxScroll);
 
-    float x = left;
+    float widest = 0.0f;
+    for (const auto& t : tiles)
+        widest = std::max (widest, fonts::textWidth (tileNameFont (true), ctx.slotShortName (t.slot)));
+    density = tileWidth >= std::max (118.0f, std::ceil (widest) + 82.0f) ? Density::normal : Density::compact;
+    viewArea = { left, 0.0f, viewW, static_cast<float> (getHeight()) };
+
+    float x = left - scrollX;
     for (auto& t : tiles)
     {
         t.bounds = { x, kTileTop, tileWidth, kTileHeight };
         x += tileWidth + gap;
     }
-    if (n == 0)
-        x = left;
-    addBounds = showAdd ? juce::Rectangle<float> (x, kTileTop, addW, kTileHeight) : juce::Rectangle<float>();
+    float addX = left;
+    if (n > 0)
+        addX = maxScroll > 0.5f ? right - addW : left + content + gap;
+    addBounds = showAdd ? juce::Rectangle<float> (addX, kTileTop, addW, kTileHeight) : juce::Rectangle<float>();
+}
+
+void ChainRail::setScrollTarget (float target, bool immediate)
+{
+    scrollTarget = std::clamp (target, 0.0f, maxScroll);
+    if (immediate)
+    {
+        scrollX = scrollTarget;
+        layoutTiles();
+        if (dragging)
+            updateDropGap();
+        repaint();
+    }
+}
+
+void ChainRail::setScrollFractionForTesting (float fraction)
+{
+    setScrollTarget (maxScroll * std::clamp (fraction, 0.0f, 1.0f), true);
+}
+
+void ChainRail::revealSlot (int slotIndex, bool immediate)
+{
+    if (maxScroll <= 0.5f)
+        return;
+    for (std::size_t i = 0; i < tiles.size(); ++i)
+    {
+        if (tiles[i].slot != slotIndex)
+            continue;
+        const float start = static_cast<float> (i) * (tileWidth + gap);
+        const float end = start + tileWidth;
+        const float pad = i == 0 || i + 1 == tiles.size() ? 0.0f : kEdgeFade;
+        float target = scrollTarget;
+        if (start - pad < target)
+            target = start - pad;
+        else if (end + pad > target + viewArea.getWidth())
+            target = end + pad - viewArea.getWidth();
+        setScrollTarget (target, immediate);
+        return;
+    }
+}
+
+void ChainRail::updateDropGap()
+{
+    if (! dragging || pressedTile < 0)
+        return;
+    const float centre = dragX - grabOffset + tileWidth * 0.5f;
+    const int g = insertionGapFor (centre);
+    dropGap = (g == pressedTile || g == pressedTile + 1) ? -1 : g;
 }
 
 juce::Rectangle<float> ChainRail::meterBounds (bool input) const
@@ -160,7 +441,7 @@ ChainRail::Hit ChainRail::findTarget (juce::Point<float> p) const
     for (int i = 0; i < static_cast<int> (tiles.size()); ++i)
     {
         const auto& t = tiles[static_cast<std::size_t> (i)];
-        if (! t.bounds.contains (p))
+        if (! t.bounds.contains (p) || p.x < viewArea.getX() || p.x > viewArea.getRight())
             continue;
         if (powerBounds (t).contains (p))
             return { Target::power, i };
@@ -226,6 +507,14 @@ juce::String ChainRail::summaryFor (int slot) const
         case 4: return format::hz (p[1]);
         case 5: return format::ms (p[0]);
         case 6: return format::seconds (p[2]);
+        case 7:
+        case 8:
+        case 9:
+        case 10:
+        {
+            const auto& type = protocol::effectTypes[static_cast<std::size_t> (slots::slotAt (slot).typeIndex)];
+            return format::parameter (protocol::parameters[type.firstParameter], p[0]);
+        }
         default: return {};
     }
 }
@@ -243,6 +532,8 @@ void ChainRail::paint (juce::Graphics& g)
     if (dragging && pressedTile >= 0)
         heldIndex = pressedTile;
 
+    g.saveState();
+    g.reduceClipRegion (viewArea.toNearestInt());
     for (int i = 0; i < static_cast<int> (tiles.size()); ++i)
     {
         const auto& t = tiles[static_cast<std::size_t> (i)];
@@ -258,6 +549,14 @@ void ChainRail::paint (juce::Graphics& g)
         }
         paintTile (g, t, t.bounds, false);
     }
+    if (dragging && heldIndex >= 0 && dropGap >= 0)
+    {
+        const float x = gapX (dropGap);
+        g.setColour (c.primary);
+        g.fillRoundedRectangle (juce::Rectangle<float> (x - 1.0f, kTileTop - 4.0f, 2.0f, kTileHeight + 8.0f), 1.0f);
+    }
+    paintEdgeFades (g);
+    g.restoreState();
 
     if (showAdd)
     {
@@ -274,12 +573,6 @@ void ChainRail::paint (juce::Graphics& g)
 
     if (dragging && heldIndex >= 0)
     {
-        if (dropGap >= 0)
-        {
-            const float x = gapX (dropGap);
-            g.setColour (c.primary);
-            g.fillRoundedRectangle (juce::Rectangle<float> (x - 1.0f, kTileTop - 4.0f, 2.0f, kTileHeight + 8.0f), 1.0f);
-        }
         const auto& t = tiles[static_cast<std::size_t> (heldIndex)];
         auto lifted = t.bounds.withX (dragX - grabOffset).translated (0.0f, -6.0f);
         juce::DropShadow (c.shadow.withAlpha (currentThemeMode() == ThemeMode::Dark ? 0.55f : 0.22f), 18, { 0, 8 })
@@ -293,6 +586,27 @@ void ChainRail::paint (juce::Graphics& g)
         const auto r = tileBoundsForSlot (sel);
         if (! r.isEmpty())
             drawFocusRing (g, r, kRadius);
+    }
+}
+
+void ChainRail::paintEdgeFades (juce::Graphics& g)
+{
+    if (maxScroll <= 0.5f)
+        return;
+    const auto bg = pal().surface;
+    const float top = kTileTop - 6.0f;
+    const float h = kTileHeight + 12.0f;
+    if (scrollX > 0.5f)
+    {
+        const float x0 = viewArea.getX();
+        g.setGradientFill (juce::ColourGradient (bg, x0, 0.0f, bg.withAlpha (0.0f), x0 + kEdgeFade, 0.0f, false));
+        g.fillRect (juce::Rectangle<float> (x0, top, kEdgeFade, h));
+    }
+    if (scrollX < maxScroll - 0.5f)
+    {
+        const float x1 = viewArea.getRight();
+        g.setGradientFill (juce::ColourGradient (bg.withAlpha (0.0f), x1 - kEdgeFade, 0.0f, bg, x1, 0.0f, false));
+        g.fillRect (juce::Rectangle<float> (x1 - kEdgeFade, top, kEdgeFade, h));
     }
 }
 
@@ -384,9 +698,9 @@ void ChainRail::paintTile (juce::Graphics& g, const Tile& t, juce::Rectangle<flo
             x += 19.0f;
         }
         drawGlyph (g, glyphs::effect (typeIndex), { x, r.getCentreY() - 8.0f, 16.0f, 16.0f }, selected ? ink : dim, 1.4f);
-        x += normal ? 27.0f : 24.0f;
-        const float textRight = power.getX() - 2.0f;
-        const auto nameFont = fonts::ui (normal ? 13.0f : 12.5f, fonts::Weight::medium);
+        x += normal ? 27.0f : 21.0f;
+        const float textRight = power.getX() + 3.0f;
+        const auto nameFont = tileNameFont (normal);
         const auto valueFont = fonts::ui (normal ? 12.0f : 11.5f);
         drawText (g, name, { x, r.getCentreY() - 18.0f, textRight - x, 17.0f }, nameFont, ink);
         const bool showRemove = hovered && ! ctx.editsLocked() && ! lifted;
@@ -489,12 +803,19 @@ void ChainRail::mouseDrag (const juce::MouseEvent& e)
     if (! dragging && static_cast<float> (e.getDistanceFromDragStart()) < kDragThreshold)
         return;
     dragging = true;
-    const float left = kGutter + kMeterInset;
-    const float right = static_cast<float> (getWidth()) - kGutter - kMeterInset;
-    dragX = std::clamp (e.position.x, left + grabOffset, right - tileWidth + grabOffset);
-    const float centre = dragX - grabOffset + tileWidth * 0.5f;
-    const int g = insertionGapFor (centre);
-    dropGap = (g == pressedTile || g == pressedTile + 1) ? -1 : g;
+    const float left = viewArea.getX();
+    const float right = viewArea.getRight();
+    dragX = std::clamp (e.position.x, left + grabOffset, std::max (left + grabOffset, right - tileWidth + grabOffset));
+    lastDragPointerX = e.position.x;
+    autoScrollSpeed = 0.0f;
+    if (maxScroll > 0.5f)
+    {
+        if (e.position.x < left + kAutoScrollZone)
+            autoScrollSpeed = -kAutoScrollMaxSpeed * std::clamp ((left + kAutoScrollZone - e.position.x) / kAutoScrollZone, 0.0f, 1.0f);
+        else if (e.position.x > right - kAutoScrollZone)
+            autoScrollSpeed = kAutoScrollMaxSpeed * std::clamp ((e.position.x - (right - kAutoScrollZone)) / kAutoScrollZone, 0.0f, 1.0f);
+    }
+    updateDropGap();
     setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     repaint();
 }
@@ -506,6 +827,7 @@ void ChainRail::mouseUp (const juce::MouseEvent& e)
     pressedTarget = Target::none;
     pressedTile = -1;
 
+    autoScrollSpeed = 0.0f;
     if (dragging)
     {
         dragging = false;
@@ -550,6 +872,7 @@ bool ChainRail::cancelDrag()
     if (! dragging)
         return false;
     dragging = false;
+    autoScrollSpeed = 0.0f;
     pressedTarget = Target::none;
     pressedTile = -1;
     dropGap = -1;
@@ -571,24 +894,35 @@ void ChainRail::simulateDragForTesting (int fromIndex, float pointerX)
     repaint();
 }
 
+void ChainRail::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (maxScroll <= 0.5f)
+    {
+        juce::Component::mouseWheelMove (e, wheel);
+        return;
+    }
+    const float d = std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
+    setScrollTarget (scrollTarget - d * (wheel.isSmooth ? 320.0f : 160.0f), wheel.isSmooth || ctx.reducedMotion);
+}
+
 void ChainRail::openAddPalette (int insertIndex)
 {
-    std::vector<MenuItem> items;
-    auto* c = &ctx;
-    for (int type = 0; type < static_cast<int> (protocol::kEffectTypeCount); ++type)
-    {
-        MenuItem item;
-        item.text = identityFor (type).name;
-        item.detail = identityFor (type).blurb;
-        item.icon = type;
-        item.enabled = ctx.canAddType (type);
-        item.action = [c, type, insertIndex] { c->addEffect (type, insertIndex); };
-        items.push_back (std::move (item));
-    }
     auto anchor = showAdd ? addBounds : (tiles.empty() ? getLocalBounds().toFloat() : tiles.back().bounds);
+    auto place = PopoverOverlay::Placement::aboveRight;
+    if (insertIndex >= 0 && insertIndex < static_cast<int> (tiles.size()))
+    {
+        const auto& t = tiles[static_cast<std::size_t> (insertIndex)].bounds;
+        anchor = juce::Rectangle<float> (t.getX() - gap, t.getY(), gap, t.getHeight());
+        place = PopoverOverlay::Placement::above;
+    }
+    else
+    {
+        anchor = juce::Rectangle<float> (anchor.getX(), anchor.getY(),
+                                         static_cast<float> (getWidth()) - kGutter - anchor.getX(), anchor.getHeight());
+    }
     const auto inOverlay = boundsInOverlay (ctx.overlay, *this);
-    MenuPopover::openAt (ctx.overlay, anchor.toNearestInt().translated (inOverlay.getX(), inOverlay.getY()), std::move (items),
-                         PopoverOverlay::Placement::above);
+    ctx.overlay.show (std::make_unique<AddEffectPopover> (ctx, insertIndex),
+                      anchor.toNearestInt().translated (inOverlay.getX(), inOverlay.getY()), place);
 }
 
 void ChainRail::openTileMenu (int slotIndex)

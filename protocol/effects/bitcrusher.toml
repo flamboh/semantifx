@@ -1,0 +1,68 @@
+effect_type = "bitcrusher"
+description = "Lo-fi digital bit-depth reducer and sample-rate crusher with clock jitter, smooth staircase quantization, post-crush low-pass tone control, and wet/dry mix."
+order = 7
+
+[[parameters]]
+name = "bit_depth"
+display_name = "Bit Depth"
+unit = "bits"
+min = 2.0
+max = 16.0
+default = 8.0
+neutral = 16.0
+step = 0.01
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "downsample"
+display_name = "Downsample"
+unit = "x"
+min = 1.0
+max = 40.0
+default = 6.0
+neutral = 1.0
+step = 0.01
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "jitter"
+display_name = "Clock Jitter"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.15
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "tone_hz"
+display_name = "Tone"
+unit = "Hz"
+min = 800.0
+max = 18000.0
+default = 9000.0
+neutral = 18000.0
+step = 1.0
+scale = "log"
+morph = "log"
+clap_optimizable = true
+
+[[parameters]]
+name = "mix"
+display_name = "Mix"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.75
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true

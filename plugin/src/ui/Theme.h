@@ -60,6 +60,10 @@ enum class EffectKind : int
     modulation = 4,
     delay = 5,
     reverb = 6,
+    bitcrusher = 7,
+    tremolo = 8,
+    resonator = 9,
+    shifter = 10,
 };
 
 struct EffectIdentity
@@ -92,6 +96,7 @@ juce::Path undo();
 juce::Path redo();
 juce::Path history();
 juce::Path enter();
+juce::Path shuffle();
 juce::Path chip();
 juce::Path play();
 juce::Path stop();

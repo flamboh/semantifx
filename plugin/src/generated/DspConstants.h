@@ -82,4 +82,18 @@ inline constexpr std::array<EarlyReflectionSpec, 12> kReverbEarlyReflections {{
     { 0.862595, 0.21115999999999999, -0.81999999999999995 },
     { 1, 0.18370900000000001, 0.41999999999999998 },
 }};
+
+inline constexpr std::array<double, 4> kHilbertASq {{
+    0.47940086558883999,
+    0.87621849353931014,
+    0.9765975895081993,
+    0.99749925593554911,
+}};
+
+inline constexpr std::array<double, 4> kHilbertBSq {{
+    0.16175849836770106,
+    0.73302893234149047,
+    0.94534970032911325,
+    0.99059915668452925,
+}};
 }

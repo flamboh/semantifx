@@ -87,6 +87,41 @@ def _describe_slot(slot: Mapping[str, Any]) -> Optional[str]:
         space = "room" if size < 0.38 else ("hall" if size < 0.78 else "cavernous space")
         return "Reverb (%.1fs %s %s, %d%% mix)" % (decay, tone, space, round(mix * 100.0))
 
+    if eff == "bitcrusher":
+        mix = float(p.get("mix", 0.0))
+        bits = float(p.get("bit_depth", 16.0))
+        ds = float(p.get("downsample", 1.0))
+        if mix < 0.04 or (bits > 15.2 and ds < 1.3):
+            return None
+        return "Bitcrusher (%.1f-bit, %.1fx crush, %d%% mix)" % (bits, ds, round(mix * 100.0))
+
+    if eff == "tremolo":
+        depth = float(p.get("depth", 0.0))
+        if depth < 0.04:
+            return None
+        rate = float(p.get("rate_hz", 4.0))
+        shape = float(p.get("shape", 0.35))
+        phase = float(p.get("stereo_phase", 0.0))
+        style = "auto-pan" if phase >= 135.0 else ("chopper" if shape >= 0.65 else "tremolo")
+        return "Tremolo (%.1f Hz %s, %d%% depth)" % (rate, style, round(depth * 100.0))
+
+    if eff == "resonator":
+        mix = float(p.get("mix", 0.0))
+        if mix < 0.04:
+            return None
+        root = float(p.get("root_hz", 220.0))
+        char = float(p.get("character", 0.4))
+        flavor = "string" if char < 0.33 else ("formant" if char < 0.68 else "bell")
+        return "Resonator (%d Hz %s, %d%% mix)" % (round(root), flavor, round(mix * 100.0))
+
+    if eff == "shifter":
+        mix = float(p.get("mix", 0.0))
+        shift = float(p.get("shift_hz", 0.0))
+        fb = float(p.get("feedback", 0.0))
+        if mix < 0.04 or (abs(shift) < 1.0 and fb < 0.05):
+            return None
+        return "Shifter (%+.0f Hz, %d%% feedback, %d%% mix)" % (shift, round(fb * 100.0), round(mix * 100.0))
+
     return None
 
 

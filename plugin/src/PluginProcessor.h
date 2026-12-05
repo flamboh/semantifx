@@ -137,7 +137,13 @@ public:
     std::string getLastError() const;
     engine::HealthInfo getLastHealthInfo() const;
 
-    bool requestShape (const std::string& prompt);
+    void setExplore (float amount);
+    float getExplore() const noexcept { return exploreAmount.load (std::memory_order_relaxed); }
+    void setDeepPolish (bool enabled);
+    bool getDeepPolish() const noexcept { return deepPolishEnabled.load (std::memory_order_relaxed); }
+    std::uint64_t getCaptureSourceEpoch() const noexcept { return captureSourceEpoch.load (std::memory_order_acquire); }
+
+    bool requestShape (const std::string& prompt, std::vector<engine::ChainState> avoidChains = {});
     bool requestRefine (const std::string& prompt);
     void cancelActiveRequest();
     void checkEngineHealth();
@@ -179,8 +185,9 @@ private:
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     void timerCallback() override;
 
-    bool launchAnalysisRequest (const std::string& prompt, const std::string& mode);
+    bool launchAnalysisRequest (const std::string& prompt, const std::string& mode, engine::AnalyzeRequest options);
     void dispatchToEndpoint (const engine::ActiveRequest& req,
+                             const engine::AnalyzeRequest& options,
                              const std::string& audioB64,
                              int sampleRate,
                              int channels,
@@ -244,6 +251,9 @@ private:
     std::array<std::atomic<bool>, slots::kSlotCount> apvtsShadowBypass {};
     std::atomic<float> apvtsShadowAmount { 1.0f };
     std::atomic<double> hostBpm { 0.0 };
+    std::atomic<float> exploreAmount { 0.0f };
+    std::atomic<bool> deepPolishEnabled { true };
+    std::atomic<std::uint64_t> captureSourceEpoch { 0ull };
 
     std::unique_ptr<ReverbBuilderThread> reverbThread;
 };

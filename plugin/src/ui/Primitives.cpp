@@ -209,6 +209,18 @@ public:
         content->setBounds (getLocalBounds().reduced (kPad));
     }
 
+    void childBoundsChanged (juce::Component* child) override
+    {
+        if (child != content.get())
+            return;
+        const auto wanted = content->getBounds().expanded (kPad).withPosition (0, 0);
+        if (wanted.getWidth() == getWidth() && wanted.getHeight() == getHeight())
+            return;
+        setSize (wanted.getWidth(), wanted.getHeight());
+        if (auto* parent = getParentComponent())
+            parent->resized();
+    }
+
     void paint (juce::Graphics& g) override
     {
         g.setColour (pal().surfaceContainerHigh);
@@ -352,6 +364,11 @@ void PopoverOverlay::layoutFrame()
             break;
         case Placement::aboveLeft:
             r = { anchor.getX(), anchor.getY() - gap - h, w, h };
+            if (r.getY() < area.getY())
+                r.setY (anchor.getBottom() + gap);
+            break;
+        case Placement::aboveRight:
+            r = { anchor.getRight() - w, anchor.getY() - gap - h, w, h };
             if (r.getY() < area.getY())
                 r.setY (anchor.getBottom() + gap);
             break;

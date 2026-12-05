@@ -109,16 +109,21 @@ public:
         };
         addAndMakeVisible (engineMode);
 
+        deepPolish.setToggleState (s.deepPolish, juce::dontSendNotification);
+        deepPolish.setTooltip (juce::String::fromUTF8 ("Polish each suggestion on this computer. About 1.5 s, higher accuracy."));
+        deepPolish.onClick = [this] { ctx.setDeepPolish (deepPolish.getToggleState()); };
+        addChildComponent (deepPolish);
+
         urlField.setFont (fonts::ui (12.5f));
         urlField.setText (juce::String (s.serverUrl), false);
         urlField.setIndents (10, 7);
         urlField.setTextToShowWhenEmpty ("http://gpu-box:8000", pal().outline);
         urlField.onReturnKey = [this] { commitUrl (true); };
         urlField.onFocusLost = [this] { commitUrl (false); };
-        addAndMakeVisible (urlField);
+        addChildComponent (urlField);
 
         testButton.onClick = [this] { commitUrl (true); };
-        addAndMakeVisible (testButton);
+        addChildComponent (testButton);
 
         consent.setToggleState (s.uploadConsent, juce::dontSendNotification);
         consent.onClick = [this]
@@ -165,11 +170,12 @@ public:
         if (s.standalone)
             addAndMakeVisible (audioButton);
 
-        for (auto* l : { &engineLabel, &appearanceLabel, &scaleLabel })
+        for (auto* l : { &engineLabel, &privacyLabel, &appearanceLabel, &scaleLabel })
             addAndMakeVisible (l);
 
         ctx.addListener (this);
-        setSize (312, s.standalone ? 398 : 354);
+        syncLocalOnly();
+        setSize (312, preferredHeight());
     }
 
     ~SettingsPopover() override
@@ -182,12 +188,19 @@ public:
         const auto& s = ctx.state();
         engineMode.setSelected (s.engineMode == engine::EngineMode::Server ? 1 : 0);
         consent.setToggleState (s.uploadConsent, juce::dontSendNotification);
+        deepPolish.setToggleState (s.deepPolish, juce::dontSendNotification);
         appearance.setSelected (ctx.themeMode() == ThemeMode::Light ? 1 : 0);
         urlField.setColour (juce::TextEditor::backgroundColourId, pal().surfaceContainerHighest);
         urlField.setColour (juce::TextEditor::textColourId, pal().onSurface);
         urlField.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
         urlField.setColour (juce::TextEditor::focusedOutlineColourId, pal().primary);
         urlField.applyColourToAllText (pal().onSurface, true);
+        syncLocalOnly();
+        const int h = preferredHeight();
+        if (h != getHeight())
+            setSize (getWidth(), h);
+        else
+            resized();
         repaint();
     }
 
@@ -205,11 +218,31 @@ public:
         r.removeFromTop (8);
         statusArea = r.removeFromTop (20);
         r.removeFromTop (8);
-        auto urlRow = r.removeFromTop (32);
-        testButton.setBounds (urlRow.removeFromRight (56));
-        urlRow.removeFromRight (8);
-        urlField.setBounds (urlRow);
-        r.removeFromTop (6);
+        if (deepPolish.isVisible())
+        {
+            polishArea = r.removeFromTop (38);
+            deepPolish.setBounds (polishArea.withSizeKeepingCentre (polishArea.getWidth(), 32).removeFromRight (44));
+            r.removeFromTop (8);
+        }
+        else
+        {
+            polishArea = {};
+        }
+        if (urlField.isVisible())
+        {
+            auto urlRow = r.removeFromTop (32);
+            testButton.setBounds (urlRow.removeFromRight (56));
+            urlRow.removeFromRight (8);
+            urlField.setBounds (urlRow);
+            r.removeFromTop (14);
+        }
+        else
+        {
+            r.removeFromTop (6);
+        }
+        privacyDividerY = static_cast<float> (r.getY()) - 7.0f;
+        privacyLabel.setBounds (r.removeFromTop (20));
+        r.removeFromTop (2);
         consentArea = r.removeFromTop (32);
         consent.setBounds (consentArea.removeFromRight (44));
         r.removeFromTop (14);
@@ -245,12 +278,39 @@ public:
         if (s.engineMode == engine::EngineMode::Server && health.reachable && ! health.gpuNames.empty())
             line << kDot << juce::String (health.gpuNames.front());
         drawText (g, line, st.withTrimmedLeft (16.0f), fonts::ui (12.5f), c.onSurface);
+        if (! polishArea.isEmpty())
+        {
+            auto pa = polishArea.toFloat();
+            drawText (g, "Deep polish", pa.removeFromTop (19.0f), fonts::ui (12.5f), c.onSurface);
+            drawText (g, juce::String::fromUTF8 ("~1.5 s \xc2\xb7 higher accuracy"), pa, fonts::ui (11.5f), c.onSurfaceVariant);
+        }
+        drawHLine (g, privacyDividerY, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
         drawText (g, "Send audio to server", consentArea.toFloat(), fonts::ui (12.5f), c.onSurface);
         drawHLine (g, dividerY, 0.0f, static_cast<float> (getWidth()), c.outlineVariant);
         drawText (g, "Tooltips", tooltipArea.toFloat(), fonts::ui (12.5f), c.onSurface);
     }
 
 private:
+    void syncLocalOnly()
+    {
+        const bool isLocal = ctx.state().engineMode == engine::EngineMode::Local;
+        deepPolish.setVisible (isLocal);
+        urlField.setVisible (! isLocal);
+        testButton.setVisible (! isLocal);
+    }
+
+    int preferredHeight() const
+    {
+        int h = 340;
+        if (deepPolish.isVisible())
+            h += 48;
+        if (urlField.isVisible())
+            h += 46;
+        if (ctx.state().standalone)
+            h += 44;
+        return h;
+    }
+
     void commitUrl (bool test)
     {
         ctx.processor.setServerUrl (urlField.getText().trim().toStdString());
@@ -261,9 +321,11 @@ private:
 
     UiContext& ctx;
     SectionLabel engineLabel { "Engine" };
+    SectionLabel privacyLabel { "Privacy" };
     SectionLabel appearanceLabel { "Appearance" };
     SectionLabel scaleLabel { "Interface scale" };
     PillSegments engineMode { juce::StringArray { "Local", "Server" } };
+    SwitchToggle deepPolish { "Deep polish" };
     juce::TextEditor urlField;
     TextPill testButton { "Test", TextPill::Style::outline };
     SwitchToggle consent { "Send audio to server" };
@@ -272,8 +334,10 @@ private:
     SwitchToggle tooltips { "Tooltips" };
     TextPill audioButton { juce::String::fromUTF8 ("Audio settings\xe2\x80\xa6"), TextPill::Style::outline };
     juce::Rectangle<int> statusArea;
+    juce::Rectangle<int> polishArea;
     juce::Rectangle<int> consentArea;
     juce::Rectangle<int> tooltipArea;
+    float privacyDividerY { 0.0f };
     float dividerY { 0.0f };
 };
 
@@ -385,7 +449,11 @@ struct Keyword
 int classifyClause (const juce::String& clause)
 {
     const auto t = clause.toLowerCase();
-    static const std::array<std::pair<int, std::vector<const char*>>, 7> table {{
+    static const std::array<std::pair<int, std::vector<const char*>>, 11> table {{
+        { 10, { "shift", "bode", "barber", "alien", "inharmonic", "ring" } },
+        { 9, { "resonat", "formant", "bell", "metallic", "modal", "karplus" } },
+        { 8, { "tremolo", "chop", "stutter", "pulse", "gating", "autopan" } },
+        { 7, { "crush", "bit", "8-bit", "8bit", "downsample", "lo-fi", "lofi", "aliasing", "retro" } },
         { 6, { "hall", "plate", "room", "reverb", "verb", "space", "ambien", "cathedral", "chamber", "tail" } },
         { 5, { "echo", "delay", "ping", "slap", "repeat", "dub" } },
         { 4, { "chorus", "flang", "wobble", "wow", "flutter", "vibrato", "detune", "modulat", "shimmer", "warble", "lfo" } },
@@ -480,6 +548,14 @@ void SubmitButton::setBusy (bool isBusy, double phase)
     repaint();
 }
 
+void SubmitButton::setVary (bool shouldVary)
+{
+    if (vary == shouldVary)
+        return;
+    vary = shouldVary;
+    repaint();
+}
+
 void SubmitButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
     const auto& c = pal();
@@ -503,7 +579,11 @@ void SubmitButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
         g.setColour (c.onPrimary.withAlpha (down ? 0.14f : 0.08f));
         g.fillRoundedRectangle (r, rad);
     }
-    drawGlyph (g, glyphs::enter(), r.withSizeKeepingCentre (20.0f, 20.0f), enabled ? c.onPrimary : c.onSurface.withAlpha (0.38f), 1.7f);
+    const auto ink = enabled ? c.onPrimary : c.onSurface.withAlpha (0.38f);
+    if (vary)
+        drawGlyph (g, glyphs::shuffle(), r.withSizeKeepingCentre (19.0f, 19.0f), ink, 1.6f);
+    else
+        drawGlyph (g, glyphs::enter(), r.withSizeKeepingCentre (20.0f, 20.0f), ink, 1.7f);
     if (hasKeyboardFocus (false))
         drawFocusRing (g, r, rad);
 }
@@ -526,6 +606,13 @@ HeaderBar::HeaderBar (UiContext& context) : ctx (context)
         ctx.notifyLocalChange();
     };
     addAndMakeVisible (modePill);
+
+    explorePill.setTitle ("Explore");
+    explorePill.setSegmentTooltip (0, "Faithful: stay close to your words");
+    explorePill.setSegmentTooltip (1, "Creative: try bolder chains and pairings");
+    explorePill.setSegmentTooltip (2, "Wild: unexpected, experimental takes");
+    explorePill.onChange = [this] (int idx) { ctx.setExploreIndex (idx); };
+    addChildComponent (explorePill);
 
     undoButton.setTooltip (juce::String::fromUTF8 ("Undo  \xe2\x8c\x98Z"));
     redoButton.setTooltip (juce::String::fromUTF8 ("Redo  \xe2\x87\xa7\xe2\x8c\x98Z"));
@@ -661,6 +748,11 @@ void HeaderBar::openHistory()
 
 void HeaderBar::handleReturn()
 {
+    if (ctx.varyReady())
+    {
+        ctx.submitPrompt();
+        return;
+    }
     const bool unchanged = ctx.promptText.trim() == ctx.submittedPromptText.trim();
     if (ctx.previewReady() && (unchanged || ctx.promptText.trim().isEmpty()))
     {
@@ -703,9 +795,12 @@ void HeaderBar::syncControls()
 
     juce::String reason;
     const bool can = ctx.canSubmit (&reason);
-    const bool acceptMode = ctx.previewReady() && ctx.promptText.trim() == ctx.submittedPromptText.trim();
+    const bool vary = ctx.varyReady();
+    const bool acceptMode = ! vary && ctx.previewReady() && ctx.promptText.trim() == ctx.submittedPromptText.trim();
+    submit.setVary (vary);
     submit.setEnabled (s.request.active || can || acceptMode);
     submit.setTooltip (s.request.active ? juce::String ("Stop  (Esc)")
+                       : vary && can    ? juce::String ("Try another take (Enter)")
                        : acceptMode     ? juce::String::fromUTF8 ("Accept suggestion  \xe2\x86\xa9")
                        : can            ? juce::String::fromUTF8 ("Generate  \xe2\x86\xa9")
                                         : reason);
@@ -714,6 +809,9 @@ void HeaderBar::syncControls()
     cancelButton.setVisible (pending);
     cancelButton.setTooltip (s.request.active ? "Stop" : "Discard suggestion");
     acceptPill.setVisible (ctx.previewReady());
+    explorePill.setVisible (! pending);
+    explorePill.setSelected (ctx.exploreIndex());
+    explorePill.setEnabled (! s.request.active);
 }
 
 void HeaderBar::uiStateChanged()
@@ -765,6 +863,8 @@ void HeaderBar::resized()
     acceptPill.setBounds (w - pad - acceptW, static_cast<int> (kNoteY) - 15, acceptW, 30);
     const int cancelRight = acceptPill.isVisible() ? acceptPill.getX() - 6 : w - pad;
     cancelButton.setBounds (cancelRight - 30, static_cast<int> (kNoteY) - 15, 30, 30);
+    const int exploreW = static_cast<int> (std::ceil (explorePill.idealWidth()));
+    explorePill.setBounds (w - pad - exploreW, static_cast<int> (kNoteY) - 15, exploreW, 30);
 }
 
 juce::String HeaderBar::noteText (juce::Colour& colourOut, bool& highlightable) const
@@ -862,6 +962,8 @@ void HeaderBar::paint (juce::Graphics& g)
     float noteRight = static_cast<float> (getWidth()) - kPad;
     if (cancelButton.isVisible())
         noteRight = static_cast<float> (cancelButton.getX()) - 16.0f;
+    else if (explorePill.isVisible())
+        noteRight = static_cast<float> (explorePill.getX()) - 24.0f;
     paintNote (g, { kPad, kNoteY - 11.0f, noteRight - kPad, 22.0f });
 }
 }

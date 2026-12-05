@@ -5,7 +5,19 @@ import torch
 import torch.nn as nn
 
 from .._generated_effects import EFFECTS, MAX_CHAIN_SLOTS, MAX_INSTANCES_PER_TYPE
-from . import compressor, delay, eq, filter as sculpting_filter, modulation, reverb, saturation
+from . import (
+    bitcrusher,
+    compressor,
+    delay,
+    eq,
+    filter as sculpting_filter,
+    modulation,
+    resonator,
+    reverb,
+    saturation,
+    shifter,
+    tremolo,
+)
 from .common import (
     ensure_stereo_batch,
     fft_device_and_dtype,
@@ -26,6 +38,10 @@ RENDERERS: Dict[str, Callable[..., torch.Tensor]] = {
     "modulation": modulation.render,
     "delay": delay.render,
     "reverb": reverb.render,
+    "bitcrusher": bitcrusher.render,
+    "tremolo": tremolo.render,
+    "resonator": resonator.render,
+    "shifter": shifter.render,
 }
 
 

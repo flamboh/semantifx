@@ -19,24 +19,30 @@
 
 namespace
 {
-void testSlotPool64BitPacking()
+void testSlotPool22SlotSeqLockPacking()
 {
     static_assert (std::atomic<std::uint64_t>::is_always_lock_free);
     static_assert (semantifx::slots::AtomicComposition::isAlwaysLockFree);
-    static_assert (semantifx::slots::kSlotCount == 14);
+    static_assert (semantifx::slots::kEffectTypeCount == 11);
+    static_assert (semantifx::slots::kSlotCount == 22);
+    static_assert (semantifx::slots::kMaxChainLength == 22);
 
     semantifx::slots::Composition full;
     for (int i = 0; i < semantifx::slots::kSlotCount; ++i)
         full.items.push_back (semantifx::slots::slotAt (semantifx::slots::kSlotCount - 1 - i));
 
     assert (semantifx::slots::isValidComposition (full));
-    const std::uint64_t packed = semantifx::slots::packComposition (full);
+    const semantifx::slots::PackedComposition packed = semantifx::slots::packComposition (full);
+    assert (packed.lo != 0ull && packed.hi != 0ull);
     const auto unpacked = semantifx::slots::unpackComposition (packed);
     assert (unpacked == full);
 
     semantifx::slots::AtomicComposition atomicComp;
     atomicComp.store (full);
     assert (atomicComp.load() == full);
+    semantifx::slots::PackedComposition tryOut {};
+    assert (atomicComp.tryLoadPacked (tryOut));
+    assert (tryOut == packed);
 
     const std::string serialized = semantifx::slots::serializeComposition (full);
     const auto reparsed = semantifx::slots::parseComposition (serialized);
@@ -46,6 +52,7 @@ void testSlotPool64BitPacking()
     assert (! semantifx::slots::parseComposition ("filter-1,filter-1").has_value());
     assert (! semantifx::slots::parseComposition ("filter-3").has_value());
     assert (! semantifx::slots::parseComposition ("unknown-1").has_value());
+    assert (semantifx::slots::parseComposition ("bitcrusher-1,tremolo-2,resonator-1,shifter-2").has_value());
 
     semantifx::slots::Composition twoFilters;
     twoFilters.items = { { 0, 1 }, { 0, 2 } };
@@ -55,6 +62,68 @@ void testSlotPool64BitPacking()
     semantifx::slots::Composition duplicate = twoFilters;
     duplicate.items.push_back ({ 0, 1 });
     assert (! semantifx::slots::isValidComposition (duplicate));
+}
+
+void testAtomicCompositionSeqLockStress()
+{
+    semantifx::slots::Composition compA;
+    semantifx::slots::Composition compB;
+    for (int i = 0; i < semantifx::slots::kSlotCount; ++i)
+    {
+        compA.items.push_back (semantifx::slots::slotAt (i));
+        compB.items.push_back (semantifx::slots::slotAt (semantifx::slots::kSlotCount - 1 - i));
+    }
+    const auto packedA = semantifx::slots::packComposition (compA);
+    const auto packedB = semantifx::slots::packComposition (compB);
+    assert (packedA.lo != packedB.lo && packedA.hi != packedB.hi);
+
+    semantifx::slots::AtomicComposition atomicComp;
+    atomicComp.storePacked (packedA);
+
+    std::atomic<bool> done { false };
+    std::atomic<std::uint64_t> successfulReads { 0ull };
+    std::atomic<std::uint64_t> skippedReads { 0ull };
+    std::atomic<std::uint64_t> tornReads { 0ull };
+
+    std::thread writer ([&]
+    {
+        for (int iter = 0; iter < 250000; ++iter)
+            atomicComp.storePacked ((iter & 1) == 0 ? packedA : packedB);
+        done.store (true, std::memory_order_release);
+    });
+
+    std::thread reader ([&]
+    {
+        semantifx::slots::PackedComposition cached = packedA;
+        std::uint64_t spinNoise = 0;
+        while (! done.load (std::memory_order_acquire))
+        {
+            semantifx::slots::PackedComposition next {};
+            if (atomicComp.tryLoadPacked (next))
+            {
+                if (next != packedA && next != packedB)
+                    tornReads.fetch_add (1ull, std::memory_order_relaxed);
+                cached = next;
+                successfulReads.fetch_add (1ull, std::memory_order_relaxed);
+            }
+            else
+            {
+                if (cached != packedA && cached != packedB)
+                    tornReads.fetch_add (1ull, std::memory_order_relaxed);
+                skippedReads.fetch_add (1ull, std::memory_order_relaxed);
+            }
+            if ((++spinNoise & 63u) == 0u)
+                std::this_thread::yield();
+        }
+    });
+
+    writer.join();
+    reader.join();
+
+    assert (tornReads.load() == 0ull);
+    assert (successfulReads.load() > 0ull);
+    const auto finalPacked = atomicComp.loadPacked();
+    assert (finalPacked == packedA || finalPacked == packedB);
 }
 
 void testAmountMorphTransparencyAndNonMutation()
@@ -399,12 +468,13 @@ void testNanInfDenormalAndSmoothTransitions()
 
 int main()
 {
-    testSlotPool64BitPacking();
+    testSlotPool22SlotSeqLockPacking();
+    testAtomicCompositionSeqLockStress();
     testAmountMorphTransparencyAndNonMutation();
     testConstantLatency30Samples();
     testCaptureBufferSilenceFreezeAndPin();
     testTruePeakLimiter();
     testNanInfDenormalAndSmoothTransitions();
-    std::cout << "ALL SlotPoolV2, CaptureBuffer, LatencyPad, Limiter & Safety tests PASSED\n";
+    std::cout << "ALL SlotPoolV2, SeqLock, CaptureBuffer, LatencyPad, Limiter & Safety tests PASSED\n";
     return 0;
 }

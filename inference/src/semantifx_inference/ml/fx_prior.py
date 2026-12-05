@@ -9,9 +9,11 @@ import torch.nn.functional as F
 from .._generated_effects import MAX_INSTANCES_PER_TYPE
 from .param_codec import (
     BOS_TOKEN,
+    CREATIVE_EFFECT_INDICES,
     EFFECT_ORDER,
     EFFECT_TO_IDX,
     IDX_TO_EFFECT,
+    INSTANCE_PARAM_DIM,
     MAX_PRIOR_SLOTS,
     NUM_EFFECT_TYPES,
     PAD_TOKEN,
@@ -19,6 +21,8 @@ from .param_codec import (
     SEQ_INPUT_VOCAB,
     SEQ_OUTPUT_VOCAB,
     STOP_TOKEN,
+    compute_order_positions,
+    compute_order_positions_from_seq,
     decode_chain,
 )
 
@@ -54,6 +58,8 @@ class FXPriorNet(nn.Module):
         self.d_model = int(d_model)
         self.ff_dim = int(ff_dim)
         self.num_modes = int(num_modes)
+        self.num_effect_types = int(NUM_EFFECT_TYPES)
+        self.param_dim = int(INSTANCE_PARAM_DIM)
 
         self.text_norm = nn.LayerNorm(self.text_dim)
         self.audio_norm = nn.LayerNorm(self.audio_dim)
@@ -87,14 +93,14 @@ class FXPriorNet(nn.Module):
         self.seq_out = nn.Linear(self.gru_hidden, SEQ_OUTPUT_VOCAB)
 
         self.param_cond = nn.Sequential(
-            nn.Linear(self.d_model + NUM_EFFECT_TYPES, self.d_model),
+            nn.Linear(self.d_model + NUM_EFFECT_TYPES * 2, self.d_model),
             nn.GELU(),
             nn.LayerNorm(self.d_model),
         )
         self.param_block = ResMLPBlock(self.d_model, self.ff_dim, dropout=dropout)
         self.pi_head = nn.Linear(self.d_model, self.num_modes)
-        self.mu_head = nn.Linear(self.d_model, self.num_modes * PARAM_DIM)
-        self.log_sigma_head = nn.Linear(self.d_model, self.num_modes * PARAM_DIM)
+        self.mu_head = nn.Linear(self.d_model, self.num_modes * INSTANCE_PARAM_DIM)
+        self.log_sigma_head = nn.Linear(self.d_model, self.num_modes * INSTANCE_PARAM_DIM)
 
     def encode_context(
         self,
@@ -106,7 +112,9 @@ class FXPriorNet(nn.Module):
         t = self.text_norm(F.normalize(text_emb.to(device=dev, dtype=torch.float32), dim=-1))
         a = self.audio_norm(F.normalize(dry_emb.to(device=dev, dtype=torch.float32), dim=-1))
         inter = t * a
-        s = self.stats_proj(torch.nan_to_num(dry_stats.to(device=dev, dtype=torch.float32), nan=0.0, posinf=0.0, neginf=0.0))
+        s = self.stats_proj(
+            torch.nan_to_num(dry_stats.to(device=dev, dtype=torch.float32), nan=0.0, posinf=0.0, neginf=0.0)
+        )
         h = self.in_proj(torch.cat([t, a, inter, s], dim=-1))
         for block in self.backbone:
             h = block(h)
@@ -145,13 +153,19 @@ class FXPriorNet(nn.Module):
     def forward_params(
         self,
         context: torch.Tensor,
-        effect_multihot: torch.Tensor,
+        effect_counts: torch.Tensor,
+        order_positions: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         bsz = context.shape[0]
-        h = self.param_block(self.param_cond(torch.cat([context, effect_multihot.to(context.dtype)], dim=-1)))
+        cnt_norm = effect_counts.to(device=context.device, dtype=context.dtype) / float(MAX_INSTANCES_PER_TYPE)
+        if order_positions is None:
+            ord_pos = torch.zeros((bsz, NUM_EFFECT_TYPES), device=context.device, dtype=context.dtype)
+        else:
+            ord_pos = order_positions.to(device=context.device, dtype=context.dtype)
+        h = self.param_block(self.param_cond(torch.cat([context, cnt_norm, ord_pos], dim=-1)))
         pi_logits = self.pi_head(h)
-        mu = torch.sigmoid(self.mu_head(h)).view(bsz, self.num_modes, PARAM_DIM)
-        log_sigma = torch.clamp(self.log_sigma_head(h).view(bsz, self.num_modes, PARAM_DIM), -2.8, -0.5)
+        mu = torch.sigmoid(self.mu_head(h)).view(bsz, self.num_modes, INSTANCE_PARAM_DIM)
+        log_sigma = torch.clamp(self.log_sigma_head(h).view(bsz, self.num_modes, INSTANCE_PARAM_DIM), -2.8, -0.5)
         return pi_logits, mu, log_sigma
 
     def forward(
@@ -161,10 +175,14 @@ class FXPriorNet(nn.Module):
         dry_stats: torch.Tensor,
         target_seq: torch.Tensor,
         effect_multihot: torch.Tensor,
+        effect_counts: Optional[torch.Tensor] = None,
+        order_positions: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         ctx = self.encode_context(text_emb, dry_emb, dry_stats)
         seq_logits = self.forward_sequence(ctx, target_seq)
-        pi_logits, mu, log_sigma = self.forward_params(ctx, effect_multihot)
+        counts_in = effect_counts if effect_counts is not None else effect_multihot
+        ord_in = order_positions if order_positions is not None else compute_order_positions_from_seq(target_seq)
+        pi_logits, mu, log_sigma = self.forward_params(ctx, counts_in, ord_in)
         return {
             "seq_logits": seq_logits,
             "pi_logits": pi_logits,
@@ -179,17 +197,26 @@ class FXPriorNet(nn.Module):
         sample: bool = False,
         temperature: float = 0.85,
         top_p: float = 0.9,
-        max_steps: int = MAX_PRIOR_SLOTS,
+        max_steps: int = 8,
+        explore: float = 0.0,
     ) -> Tuple[List[List[str]], torch.Tensor]:
         bsz = context.shape[0]
         device = context.device
+        exp_val = max(0.0, min(1.0, float(explore)))
+        steps_cap = max(1, min(MAX_PRIOR_SLOTS, int(max_steps)))
         h = self.gru_init(context).view(bsz, 2, self.gru_hidden).transpose(0, 1).contiguous()
         cur_tok = torch.full((bsz,), BOS_TOKEN, dtype=torch.long, device=device)
         counts = torch.zeros((bsz, NUM_EFFECT_TYPES), dtype=torch.long, device=device)
         finished = torch.zeros((bsz,), dtype=torch.bool, device=device)
         seqs: List[List[str]] = [[] for _ in range(bsz)]
 
-        for step in range(max_steps):
+        eff_temp = float(temperature)
+        eff_top_p = float(top_p)
+        if sample and exp_val > 0.0:
+            eff_temp = max(eff_temp, 0.75 + 0.70 * exp_val)
+            eff_top_p = min(0.99, max(eff_top_p, 0.88 + 0.11 * exp_val))
+
+        for step in range(steps_cap):
             pos = torch.full((bsz,), step, dtype=torch.long, device=device)
             cnt_norm = counts.to(context.dtype) / float(MAX_INSTANCES_PER_TYPE)
             step_feat = self.token_emb(cur_tok) + self.pos_emb(pos) + self.count_proj(cnt_norm)
@@ -200,12 +227,22 @@ class FXPriorNet(nn.Module):
             mask_exceed = counts >= MAX_INSTANCES_PER_TYPE
             logits[:, :NUM_EFFECT_TYPES] = logits[:, :NUM_EFFECT_TYPES].masked_fill(mask_exceed, -1e9)
 
+            if sample and exp_val > 0.15:
+                if CREATIVE_EFFECT_INDICES:
+                    c_idx = torch.tensor(CREATIVE_EFFECT_INDICES, dtype=torch.long, device=device)
+                    logits[:, c_idx] = logits[:, c_idx] + (0.45 * exp_val)
+                if exp_val >= 0.65:
+                    has_one = counts == 1
+                    logits[:, :NUM_EFFECT_TYPES] = logits[:, :NUM_EFFECT_TYPES] + has_one.to(logits.dtype) * (0.35 * (exp_val - 0.5))
+                if step < 2:
+                    logits[:, STOP_TOKEN] = logits[:, STOP_TOKEN] - (0.75 * exp_val)
+
             if sample:
-                scaled = logits / max(0.05, float(temperature))
+                scaled = logits / max(0.05, eff_temp)
                 probs = F.softmax(scaled, dim=-1)
                 sorted_probs, sorted_idx = torch.sort(probs, descending=True, dim=-1)
                 cum_probs = torch.cumsum(sorted_probs, dim=-1)
-                remove = cum_probs > top_p
+                remove = cum_probs > eff_top_p
                 remove[:, 0] = False
                 sorted_probs = sorted_probs.masked_fill(remove, 0.0)
                 sorted_probs = sorted_probs / sorted_probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
@@ -228,8 +265,23 @@ class FXPriorNet(nn.Module):
             if finished.all():
                 break
 
-        multihot = (counts > 0).to(context.dtype)
-        return seqs, multihot
+        return seqs, counts.to(context.dtype)
+
+    @staticmethod
+    def _counts_and_order_for_effects(
+        effs: Sequence[str],
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        counts = torch.zeros((1, NUM_EFFECT_TYPES), device=device, dtype=dtype)
+        for e in effs:
+            if e in EFFECT_TO_IDX:
+                counts[0, EFFECT_TO_IDX[e]] = min(
+                    float(MAX_INSTANCES_PER_TYPE),
+                    float(counts[0, EFFECT_TO_IDX[e]].item()) + 1.0,
+                )
+        ord_pos = compute_order_positions(effs).unsqueeze(0).to(device=device, dtype=dtype)
+        return counts, ord_pos
 
     @torch.no_grad()
     def predict_instant(
@@ -238,6 +290,7 @@ class FXPriorNet(nn.Module):
         dry_emb: torch.Tensor,
         dry_stats: torch.Tensor,
         forced_effects: Optional[Sequence[str]] = None,
+        explore: float = 0.0,
     ) -> Dict[str, Any]:
         if text_emb.ndim == 1:
             text_emb = text_emb.unsqueeze(0)
@@ -245,19 +298,33 @@ class FXPriorNet(nn.Module):
             dry_emb = dry_emb.unsqueeze(0)
         if dry_stats.ndim == 1:
             dry_stats = dry_stats.unsqueeze(0)
+        exp_val = max(0.0, min(1.0, float(explore)))
         ctx = self.encode_context(text_emb, dry_emb, dry_stats)
         if forced_effects is not None:
             effs = [e for e in forced_effects if e in EFFECT_TO_IDX][:MAX_PRIOR_SLOTS]
-            multihot = torch.zeros((1, NUM_EFFECT_TYPES), device=ctx.device, dtype=ctx.dtype)
-            for e in effs:
-                multihot[0, EFFECT_TO_IDX[e]] = 1.0
+            counts, ord_pos = self._counts_and_order_for_effects(effs, ctx.device, ctx.dtype)
         else:
-            seqs, multihot = self.decode_sequence(ctx, sample=False)
+            use_sample = exp_val > 0.05
+            seqs, counts = self.decode_sequence(
+                ctx,
+                sample=use_sample,
+                temperature=0.75 + 0.70 * exp_val,
+                top_p=0.88 + 0.11 * exp_val,
+                max_steps=8 if exp_val < 0.7 else 10,
+                explore=exp_val,
+            )
             effs = seqs[0]
-        pi_logits, mu, log_sigma = self.forward_params(ctx, multihot)
-        probs = F.softmax(pi_logits[0], dim=-1)
-        best_mode = int(probs.argmax().item())
-        best_vec = mu[0, best_mode]
+            ord_pos = compute_order_positions(effs).unsqueeze(0).to(device=ctx.device, dtype=ctx.dtype)
+        pi_logits, mu, log_sigma = self.forward_params(ctx, counts, ord_pos)
+        if exp_val > 0.05:
+            probs = F.softmax(pi_logits[0] / (1.0 + 1.2 * exp_val), dim=-1)
+            best_mode = int(torch.multinomial(probs, 1).item())
+            noise = torch.randn_like(mu[0, best_mode]) * log_sigma[0, best_mode].exp() * (0.45 * exp_val)
+            best_vec = torch.clamp(mu[0, best_mode] + noise, 0.0, 1.0)
+        else:
+            probs = F.softmax(pi_logits[0], dim=-1)
+            best_mode = int(probs.argmax().item())
+            best_vec = mu[0, best_mode]
         chain = decode_chain(effs, best_vec)
         return {
             "chain": chain,
@@ -276,6 +343,7 @@ class FXPriorNet(nn.Module):
         dry_stats: torch.Tensor,
         k: int = 8,
         forced_effects: Optional[Sequence[str]] = None,
+        explore: float = 0.0,
     ) -> List[List[Dict[str, Any]]]:
         if text_emb.ndim == 1:
             text_emb = text_emb.unsqueeze(0)
@@ -283,23 +351,24 @@ class FXPriorNet(nn.Module):
             dry_emb = dry_emb.unsqueeze(0)
         if dry_stats.ndim == 1:
             dry_stats = dry_stats.unsqueeze(0)
+        exp_val = max(0.0, min(1.0, float(explore)))
         ctx = self.encode_context(text_emb, dry_emb, dry_stats)
         if forced_effects is not None:
             base_effs = [e for e in forced_effects if e in EFFECT_TO_IDX][:MAX_PRIOR_SLOTS]
-            base_mh = torch.zeros((1, NUM_EFFECT_TYPES), device=ctx.device, dtype=ctx.dtype)
-            for e in base_effs:
-                base_mh[0, EFFECT_TO_IDX[e]] = 1.0
+            base_counts, base_ord = self._counts_and_order_for_effects(base_effs, ctx.device, ctx.dtype)
         else:
-            seqs, base_mh = self.decode_sequence(ctx, sample=False)
+            seqs, base_counts = self.decode_sequence(ctx, sample=False, max_steps=8)
             base_effs = seqs[0]
+            base_ord = compute_order_positions(base_effs).unsqueeze(0).to(device=ctx.device, dtype=ctx.dtype)
 
-        pi_logits, mu, log_sigma = self.forward_params(ctx, base_mh)
+        pi_logits, mu, log_sigma = self.forward_params(ctx, base_counts, base_ord)
         probs = F.softmax(pi_logits[0], dim=-1)
         order = torch.argsort(probs, descending=True).tolist()
         sigma = log_sigma[0].exp()
 
         candidates: List[List[Dict[str, Any]]] = []
-        for mode_idx in order:
+        n_greedy_keep = self.num_modes if exp_val <= 0.15 else (2 if exp_val < 0.75 else 1)
+        for mode_idx in order[:n_greedy_keep]:
             candidates.append(decode_chain(base_effs, mu[0, mode_idx]))
             if len(candidates) >= k:
                 return candidates[:k]
@@ -307,19 +376,35 @@ class FXPriorNet(nn.Module):
         if forced_effects is None and len(candidates) < k:
             n_extra = k - len(candidates)
             ctx_rep = ctx.expand(n_extra, -1)
-            samp_seqs, samp_mh = self.decode_sequence(ctx_rep, sample=True, temperature=0.85, top_p=0.92)
-            s_pi, s_mu, s_log_sig = self.forward_params(ctx_rep, samp_mh)
-            s_probs = F.softmax(s_pi, dim=-1)
+            temp = 0.85 + 0.65 * exp_val
+            top_p = min(0.99, 0.92 + 0.07 * exp_val)
+            max_st = 8 if exp_val < 0.7 else 10
+            samp_seqs, samp_counts = self.decode_sequence(
+                ctx_rep,
+                sample=True,
+                temperature=temp,
+                top_p=top_p,
+                max_steps=max_st,
+                explore=exp_val,
+            )
+            samp_ord = torch.stack(
+                [compute_order_positions(s) for s in samp_seqs], dim=0
+            ).to(device=ctx.device, dtype=ctx.dtype)
+            s_pi, s_mu, s_log_sig = self.forward_params(ctx_rep, samp_counts, samp_ord)
+            s_probs = F.softmax(s_pi / (1.0 + 0.8 * exp_val), dim=-1)
+            noise_scale = 0.45 + 0.55 * exp_val
             for i in range(n_extra):
                 m_idx = int(torch.multinomial(s_probs[i], 1).item())
-                noise = torch.randn_like(s_mu[i, m_idx]) * s_log_sig[i, m_idx].exp() * 0.45
+                noise = torch.randn_like(s_mu[i, m_idx]) * s_log_sig[i, m_idx].exp() * noise_scale
                 vec = torch.clamp(s_mu[i, m_idx] + noise, 0.0, 1.0)
                 candidates.append(decode_chain(samp_seqs[i], vec))
         else:
             top_m = order[0]
+            noise_scale = 0.50 + 0.60 * exp_val
             while len(candidates) < k:
-                noise = torch.randn_like(mu[0, top_m]) * sigma[top_m] * 0.5
-                vec = torch.clamp(mu[0, top_m] + noise, 0.0, 1.0)
+                m_pick = order[len(candidates) % len(order)] if exp_val > 0.25 else top_m
+                noise = torch.randn_like(mu[0, m_pick]) * sigma[m_pick] * noise_scale
+                vec = torch.clamp(mu[0, m_pick] + noise, 0.0, 1.0)
                 candidates.append(decode_chain(base_effs, vec))
         return candidates[:k]
 
@@ -334,6 +419,8 @@ class FXPriorNet(nn.Module):
                 "d_model": self.d_model,
                 "ff_dim": self.ff_dim,
                 "num_modes": self.num_modes,
+                "num_effect_types": self.num_effect_types,
+                "param_dim": self.param_dim,
             },
             "state_dict": {k: v.detach().cpu() for k, v in self.state_dict().items()},
         }

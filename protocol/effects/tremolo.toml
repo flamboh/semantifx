@@ -1,0 +1,68 @@
+effect_type = "tremolo"
+description = "Stereo amplitude modulator and rhythmic chopper with continuous wave shaping from smooth sine to hard square, waveform symmetry skew, and stereo phase offset."
+order = 8
+
+[[parameters]]
+name = "rate_hz"
+display_name = "Rate"
+unit = "Hz"
+min = 0.25
+max = 18.0
+default = 4.0
+neutral = 4.0
+step = 0.01
+scale = "log"
+morph = "none"
+clap_optimizable = true
+
+[[parameters]]
+name = "depth"
+display_name = "Depth"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.65
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "shape"
+display_name = "Shape"
+unit = "ratio"
+min = 0.0
+max = 1.0
+default = 0.35
+neutral = 0.0
+step = 0.001
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "stereo_phase"
+display_name = "Stereo Phase"
+unit = "deg"
+min = 0.0
+max = 180.0
+default = 90.0
+neutral = 0.0
+step = 0.1
+scale = "linear"
+morph = "linear"
+clap_optimizable = true
+
+[[parameters]]
+name = "symmetry"
+display_name = "Symmetry"
+unit = "ratio"
+min = 0.15
+max = 0.85
+default = 0.5
+neutral = 0.5
+step = 0.001
+scale = "linear"
+morph = "none"
+clap_optimizable = true

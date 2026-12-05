@@ -3,8 +3,12 @@
 #include "EngineClient.h"
 #include "MiniJson.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <locale>
+#include <sstream>
 #include <fcntl.h>
 #include <map>
 #include <mutex>
@@ -403,6 +407,30 @@ EngineClient::EngineClient()
 }
 
 EngineClient::~EngineClient() = default;
+
+std::string EngineClient::appendAnalyzeOptions (const std::string& requestJson, const AnalyzeRequest& options)
+{
+    const auto close = requestJson.find_last_of ('}');
+    if (close == std::string::npos)
+        return requestJson;
+    const float explore = std::isfinite (options.explore) ? std::clamp (options.explore, 0.0f, 1.0f) : 0.0f;
+    std::ostringstream os;
+    os.imbue (std::locale::classic());
+    os << requestJson.substr (0, close)
+       << ",\"explore\":" << explore
+       << ",\"deep_polish\":" << (options.deepPolish ? "true" : "false")
+       << ",\"avoid_chains\":[";
+    const std::size_t count = std::min (options.avoidChains.size(), AnalyzeRequest::kMaxAvoidChains);
+    const std::size_t first = options.avoidChains.size() - count;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (i > 0)
+            os << ",";
+        os << EditorModel::serializeChainJson (options.avoidChains[first + i]);
+    }
+    os << "]" << requestJson.substr (close);
+    return os.str();
+}
 
 std::string EngineClient::normalizeBaseUrl (const std::string& url)
 {

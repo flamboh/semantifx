@@ -20,7 +20,9 @@ inline constexpr int kEffectTypeCount = static_cast<int> (protocol::kEffectTypeC
 inline constexpr int kSlotCount = static_cast<int> (protocol::kSlotCount);
 inline constexpr int kMaxChainLength = kSlotCount;
 
-static_assert (kSlotCount == 14);
+static_assert (kEffectTypeCount == 11);
+static_assert (kSlotCount == 22);
+static_assert (kMaxChainLength == 22);
 static_assert (std::atomic<std::uint64_t>::is_always_lock_free);
 
 struct Slot
@@ -192,9 +194,25 @@ inline std::string serializeComposition (const Composition& composition)
     return result;
 }
 
-inline std::uint64_t packComposition (const Composition& composition) noexcept
+struct PackedComposition
 {
-    std::uint64_t packed {};
+    std::uint64_t lo { 0ull };
+    std::uint64_t hi { 0ull };
+
+    friend constexpr bool operator== (PackedComposition left, PackedComposition right) noexcept
+    {
+        return left.lo == right.lo && left.hi == right.hi;
+    }
+
+    friend constexpr bool operator!= (PackedComposition left, PackedComposition right) noexcept
+    {
+        return ! (left == right);
+    }
+};
+
+inline PackedComposition packComposition (const Composition& composition) noexcept
+{
+    PackedComposition packed {};
     std::array<bool, kSlotCount> seen {};
     std::size_t outPos = 0;
     for (const auto slot : composition.items)
@@ -207,20 +225,25 @@ inline std::uint64_t packComposition (const Composition& composition) noexcept
         if (seen[static_cast<std::size_t> (idx)])
             continue;
         seen[static_cast<std::size_t> (idx)] = true;
-        const auto encoded = static_cast<std::uint64_t> (idx + 1);
-        packed |= (encoded & 0x0full) << (outPos * 4u);
+        const auto encoded = static_cast<std::uint64_t> (idx + 1) & 0x1full;
+        if (outPos < 11u)
+            packed.lo |= encoded << (outPos * 5u);
+        else
+            packed.hi |= encoded << ((outPos - 11u) * 5u);
         ++outPos;
     }
     return packed;
 }
 
-inline Composition unpackComposition (std::uint64_t packed)
+inline Composition unpackComposition (PackedComposition packed)
 {
     Composition result;
     result.items.reserve (static_cast<std::size_t> (kMaxChainLength));
     for (int index = 0; index < kMaxChainLength; ++index)
     {
-        const auto encoded = (packed >> (static_cast<unsigned> (index) * 4u)) & 0x0full;
+        const auto encoded = (index < 11)
+            ? ((packed.lo >> (static_cast<unsigned> (index) * 5u)) & 0x1full)
+            : ((packed.hi >> (static_cast<unsigned> (index - 11) * 5u)) & 0x1full);
         if (encoded == 0ull)
             break;
         if (encoded <= static_cast<std::uint64_t> (kSlotCount))
@@ -229,13 +252,15 @@ inline Composition unpackComposition (std::uint64_t packed)
     return result;
 }
 
-inline int unpackSlotIndices (std::uint64_t packed,
+inline int unpackSlotIndices (PackedComposition packed,
                               std::array<int, kMaxChainLength>& outIndices) noexcept
 {
     int count = 0;
     for (int index = 0; index < kMaxChainLength; ++index)
     {
-        const auto encoded = (packed >> (static_cast<unsigned> (index) * 4u)) & 0x0full;
+        const auto encoded = (index < 11)
+            ? ((packed.lo >> (static_cast<unsigned> (index) * 5u)) & 0x1full)
+            : ((packed.hi >> (static_cast<unsigned> (index - 11) * 5u)) & 0x1full);
         if (encoded == 0ull)
             break;
         if (encoded <= static_cast<std::uint64_t> (kSlotCount))
@@ -252,17 +277,48 @@ public:
 
     void store (const Composition& composition) noexcept
     {
-        packed.store (packComposition (composition), std::memory_order_release);
+        storePacked (packComposition (composition));
     }
 
-    void storePacked (std::uint64_t value) noexcept
+    void storePacked (PackedComposition value) noexcept
     {
-        packed.store (value, std::memory_order_release);
+        std::uint64_t expected = seq.load (std::memory_order_relaxed);
+        for (;;)
+        {
+            expected &= ~1ull;
+            if (seq.compare_exchange_weak (expected, expected + 1ull,
+                                           std::memory_order_acquire,
+                                           std::memory_order_relaxed))
+                break;
+        }
+        std::atomic_thread_fence (std::memory_order_release);
+        lo.store (value.lo, std::memory_order_relaxed);
+        hi.store (value.hi, std::memory_order_relaxed);
+        seq.store (expected + 2ull, std::memory_order_release);
     }
 
-    std::uint64_t loadPacked() const noexcept
+    bool tryLoadPacked (PackedComposition& out) const noexcept
     {
-        return packed.load (std::memory_order_acquire);
+        const auto s1 = seq.load (std::memory_order_acquire);
+        if ((s1 & 1ull) != 0ull)
+            return false;
+        const auto l = lo.load (std::memory_order_relaxed);
+        const auto h = hi.load (std::memory_order_relaxed);
+        std::atomic_thread_fence (std::memory_order_acquire);
+        const auto s2 = seq.load (std::memory_order_relaxed);
+        if (s1 != s2)
+            return false;
+        out = { l, h };
+        return true;
+    }
+
+    PackedComposition loadPacked() const noexcept
+    {
+        PackedComposition out {};
+        while (! tryLoadPacked (out))
+        {
+        }
+        return out;
     }
 
     Composition load() const
@@ -271,7 +327,9 @@ public:
     }
 
 private:
-    std::atomic<std::uint64_t> packed { 0ull };
+    std::atomic<std::uint64_t> seq { 0ull };
+    std::atomic<std::uint64_t> lo { 0ull };
+    std::atomic<std::uint64_t> hi { 0ull };
 };
 
 inline std::optional<Slot> freeSlotFor (int typeIndex, const Composition& composition)

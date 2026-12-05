@@ -1,10 +1,14 @@
 #include "PluginProcessor.h"
+#include "dsp/BitcrusherEffect.h"
 #include "dsp/CompressorEffect.h"
 #include "dsp/DelayEffect.h"
 #include "dsp/EqEffect.h"
 #include "dsp/FilterEffect.h"
+#include "dsp/ResonatorEffect.h"
 #include "dsp/ResponseMath.h"
 #include "dsp/SaturationEffect.h"
+#include "dsp/ShifterEffect.h"
+#include "dsp/TremoloEffect.h"
 
 #include <algorithm>
 #include <array>
@@ -75,9 +79,9 @@ void testAll14SlotsSaveReloadAndOfflineBounce()
             assert (writer.addSlot (t).has_value());
             assert (writer.addSlot (t).has_value());
         }
-        assert (writer.getAudibleChainState().composition.items.size() == 14u);
+        assert (writer.getAudibleChainState().composition.items.size() == 22u);
         assert (writer.toggleSlotBypass (0));
-        assert (writer.setSlotParameter (13, 5, 0.72f));
+        assert (writer.setSlotParameter (21, 0, 125.0f));
         writer.setAbDry (true);
 
         juce::MemoryBlock saved;
@@ -88,10 +92,10 @@ void testAll14SlotsSaveReloadAndOfflineBounce()
         reader.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
 
         const auto restored = reader.getAudibleChainState();
-        assert (restored.composition.items.size() == 14u);
+        assert (restored.composition.items.size() == 22u);
         assert (restored.bypassed[0]);
-        assert (! restored.bypassed[13]);
-        assert (std::abs (restored.params[13][5] - 0.72f) < 1e-4f);
+        assert (! restored.bypassed[21]);
+        assert (std::abs (restored.params[21][0] - 125.0f) < 1e-4f);
         assert (! reader.isAbDry());
     }
 
@@ -486,6 +490,47 @@ void testResponseMathAccuracyAgainstDsp()
         assert (envs[0].size() == 64u);
         assert (envs[0][0] == 0.0f);
         assert (envs[0][63] < envs[0][8]);
+    }
+
+    {
+        std::array<float, 64> dry {}, wet {};
+        semantifx::dsp::response::bitcrusherSteppedWave (4.0, 8.0, 0.2, 9000.0, 1.0, 64, dry.data(), wet.data(), sr);
+        assert (std::abs (semantifx::dsp::response::bitcrusherQuantize (0.5, 16.0) - 0.5) < 1e-9);
+        assert (std::isfinite (wet[32]));
+    }
+
+    {
+        const double g0 = semantifx::dsp::response::tremoloGain (0.0, 0.8, 0.0, 0.5);
+        const double gQuarter = semantifx::dsp::response::tremoloGain (0.25, 0.8, 0.0, 0.5);
+        const double gThreeQ = semantifx::dsp::response::tremoloGain (0.75, 0.8, 0.0, 0.5);
+        assert (std::abs (g0 - 0.6) < 1e-6);
+        assert (std::abs (gQuarter - 1.0) < 1e-6);
+        assert (std::abs (gThreeQ - 0.2) < 1e-6);
+    }
+
+    {
+        semantifx::dsp::ResonatorEffect res;
+        const std::array<float, 6> params {{ 220.0f, 0.5f, 0.55f, 0.6f, 0.35f, 0.8f }};
+        res.setTargets (params.data());
+        res.prepare (sr, 512);
+        res.snapSmoothers();
+
+        for (double f : { 120.0, 220.0, 517.0, 1200.0 })
+        {
+            const double dspDb = measureSineGainDb (res, sr, f);
+            const double mathDb = semantifx::dsp::response::resonatorMagnitudeDb (
+                params[0], params[1], params[2], params[3], params[4], params[5], sr, f, 0);
+            assert (std::abs (dspDb - mathDb) < 0.25);
+        }
+    }
+
+    {
+        std::array<semantifx::dsp::response::ShifterLadderStem, 4> stems {};
+        semantifx::dsp::response::shifterHarmonicLadder (440.0, 100.0, 10.0, 0.5, 10000.0, sr, 4, stems.data());
+        assert (std::abs (stems[0].freqLeftHz - 535.0f) < 1e-3f);
+        assert (std::abs (stems[0].freqRightHz - 545.0f) < 1e-3f);
+        assert (stems[1].gainLeft < stems[0].gainLeft);
+        assert (stems[2].gainLeft < stems[1].gainLeft);
     }
 }
 }

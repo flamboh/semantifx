@@ -44,12 +44,12 @@ struct SlotSpec
     const char* instanceId;
 };
 
-inline constexpr std::size_t kEffectTypeCount = 7;
+inline constexpr std::size_t kEffectTypeCount = 11;
 inline constexpr std::size_t kMaxInstancesPerType = 2;
-inline constexpr std::size_t kSlotCount = 14;
-inline constexpr std::size_t kTotalParameterCount = 54;
+inline constexpr std::size_t kSlotCount = 22;
+inline constexpr std::size_t kTotalParameterCount = 75;
 
-inline constexpr std::array<ParameterSpec, 54> parameters {{
+inline constexpr std::array<ParameterSpec, 75> parameters {{
     { "hpf_freq_hz", "Hz", "High-Pass Frequency", 20.0f, 4000.0f, 20.0f, 20.0f, 0.0f, true, MorphCurve::Log, true },
     { "hpf_q", "ratio", "High-Pass Q", 0.5f, 4.0f, 0.7071f, 0.7071f, 0.0f, true, MorphCurve::Log, true },
     { "lpf_freq_hz", "Hz", "Low-Pass Frequency", 300.0f, 20000.0f, 20000.0f, 20000.0f, 0.0f, true, MorphCurve::Log, true },
@@ -104,9 +104,30 @@ inline constexpr std::array<ParameterSpec, 54> parameters {{
     { "damping", "ratio", "High Damping", 0.0f, 1.0f, 0.4f, 0.4f, 0.001f, false, MorphCurve::None, true },
     { "width", "ratio", "Stereo Width", 0.0f, 1.0f, 0.85f, 0.85f, 0.001f, false, MorphCurve::None, true },
     { "mix", "ratio", "Mix", 0.0f, 1.0f, 0.3f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "bit_depth", "bits", "Bit Depth", 2.0f, 16.0f, 8.0f, 16.0f, 0.01f, false, MorphCurve::Linear, true },
+    { "downsample", "x", "Downsample", 1.0f, 40.0f, 6.0f, 1.0f, 0.01f, true, MorphCurve::Log, true },
+    { "jitter", "ratio", "Clock Jitter", 0.0f, 1.0f, 0.15f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "tone_hz", "Hz", "Tone", 800.0f, 18000.0f, 9000.0f, 18000.0f, 1.0f, true, MorphCurve::Log, true },
+    { "mix", "ratio", "Mix", 0.0f, 1.0f, 0.75f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "rate_hz", "Hz", "Rate", 0.25f, 18.0f, 4.0f, 4.0f, 0.01f, true, MorphCurve::None, true },
+    { "depth", "ratio", "Depth", 0.0f, 1.0f, 0.65f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "shape", "ratio", "Shape", 0.0f, 1.0f, 0.35f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "stereo_phase", "deg", "Stereo Phase", 0.0f, 180.0f, 90.0f, 0.0f, 0.1f, false, MorphCurve::Linear, true },
+    { "symmetry", "ratio", "Symmetry", 0.15f, 0.85f, 0.5f, 0.5f, 0.001f, false, MorphCurve::None, true },
+    { "root_hz", "Hz", "Root", 55.0f, 880.0f, 220.0f, 220.0f, 0.1f, true, MorphCurve::None, true },
+    { "character", "ratio", "Character", 0.0f, 1.0f, 0.4f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "decay", "ratio", "Decay", 0.05f, 0.96f, 0.65f, 0.05f, 0.001f, false, MorphCurve::Linear, true },
+    { "brightness", "ratio", "Brightness", 0.0f, 1.0f, 0.55f, 0.5f, 0.001f, false, MorphCurve::Linear, true },
+    { "stereo_spread", "ratio", "Stereo Spread", 0.0f, 1.0f, 0.45f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "mix", "ratio", "Mix", 0.0f, 1.0f, 0.55f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "shift_hz", "Hz", "Shift", -500.0f, 500.0f, 35.0f, 0.0f, 0.1f, false, MorphCurve::Linear, true },
+    { "stereo_offset", "Hz", "Stereo Offset", -40.0f, 40.0f, 6.0f, 0.0f, 0.1f, false, MorphCurve::Linear, true },
+    { "feedback", "ratio", "Feedback", 0.0f, 0.72f, 0.25f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
+    { "tone_hz", "Hz", "Tone", 1000.0f, 18000.0f, 10000.0f, 18000.0f, 1.0f, true, MorphCurve::Log, true },
+    { "mix", "ratio", "Mix", 0.0f, 1.0f, 0.55f, 0.0f, 0.001f, false, MorphCurve::Linear, true },
 }};
 
-inline constexpr std::array<EffectTypeSpec, 7> effectTypes {{
+inline constexpr std::array<EffectTypeSpec, 11> effectTypes {{
     { "filter", 0, 4, "Fixed 24 dB/oct 2-stage Cytomic ZDF state-variable sculpting filter with high-pass and low-pass cutoffs and resonance. Carves extreme bandwidth limits for telephone, radio, underwater, muffled, lo-fi, or tight sub-cleaned tones." },
     { "eq", 4, 18, "Six-band musical parametric equalizer with a low shelf, four overlapping peaking bands, and a high shelf. Shapes tonal balance, warmth, body, presence, air, clarity, mud, and harshness." },
     { "saturation", 22, 7, "2x oversampled multi-topology saturator with tube, tape, and fuzz waveshaping, asymmetry bias, tone filter, smooth grit, and envelope-gated analog hiss. Adds harmonic warmth, crunch, overdrive, fuzz, and lo-fi texture." },
@@ -114,9 +135,13 @@ inline constexpr std::array<EffectTypeSpec, 7> effectTypes {{
     { "modulation", 36, 6, "Pure feed-forward stereo chorus, flanger, and tape wow-and-flutter modulator with organic multi-harmonic drift and stereo phase offset. Creates shimmer, width, lush ensemble detune, and worn cassette pitch warble." },
     { "delay", 42, 6, "Stereo and ping-pong filtered echo with feedback low-pass damping and high-pass clearing. Produces rhythmic echoes, slapback, dub tape repeats, and wide stereo bounces." },
     { "reverb", 48, 6, "Procedural 8-band stereo acoustic space with pre-delay, early reflections, frequency-dependent decay, stereo width, and equal-power wet/dry mix. Builds tight rooms, jazz clubs, concert halls, cathedrals, and ambient washes." },
+    { "bitcrusher", 54, 5, "Lo-fi digital bit-depth reducer and sample-rate crusher with clock jitter, smooth staircase quantization, post-crush low-pass tone control, and wet/dry mix." },
+    { "tremolo", 59, 5, "Stereo amplitude modulator and rhythmic chopper with continuous wave shaping from smooth sine to hard square, waveform symmetry skew, and stereo phase offset." },
+    { "resonator", 64, 6, "Four-mode stereo modal resonator bank morphing smoothly between harmonic strings, vocal formants, and metallic bells with decay control, brightness tilt, and stereo spread." },
+    { "shifter", 70, 5, "Single-sideband Bode-style frequency shifter using a precision all-pass Hilbert network with stereo detune offset, barberpole feedback delay, tone damping, and wet/dry mix." },
 }};
 
-inline constexpr std::array<SlotSpec, 14> slots {{
+inline constexpr std::array<SlotSpec, 22> slots {{
     { 0, 0, 0, "filter-1" },
     { 1, 0, 1, "filter-2" },
     { 2, 1, 0, "eq-1" },
@@ -131,5 +156,13 @@ inline constexpr std::array<SlotSpec, 14> slots {{
     { 11, 5, 1, "delay-2" },
     { 12, 6, 0, "reverb-1" },
     { 13, 6, 1, "reverb-2" },
+    { 14, 7, 0, "bitcrusher-1" },
+    { 15, 7, 1, "bitcrusher-2" },
+    { 16, 8, 0, "tremolo-1" },
+    { 17, 8, 1, "tremolo-2" },
+    { 18, 9, 0, "resonator-1" },
+    { 19, 9, 1, "resonator-2" },
+    { 20, 10, 0, "shifter-1" },
+    { 21, 10, 1, "shifter-2" },
 }};
 }

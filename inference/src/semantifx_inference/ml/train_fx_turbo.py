@@ -26,9 +26,12 @@ from .param_codec import (
     EFFECT_PARAM_SLICES,
     EFFECT_TO_IDX,
     IDX_TO_EFFECT,
+    INSTANCE_PARAM_DIM,
+    NEUTRAL_NORM_VEC,
     NUM_EFFECT_TYPES,
     PARAM_DIM,
     PARAM_LIST,
+    compute_order_positions,
     denormalize_tensor,
 )
 
@@ -47,6 +50,7 @@ def render_u_candidates_differentiable(
     fast: bool = True,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     m = u_candidates.shape[0]
+    has_per_instance = u_candidates.shape[-1] == INSTANCE_PARAM_DIM
     dry_st, _ = ensure_stereo_batch(dry)
     x = dry_st.expand(m, -1, -1).contiguous()
     reg = torch.zeros((m,), device=u_candidates.device, dtype=torch.float32)
@@ -63,11 +67,12 @@ def render_u_candidates_differentiable(
             continue
         counts[eff] = c
         start, end = EFFECT_PARAM_SLICES[eff]
+        offset = (c - 1) * PARAM_DIM if has_per_instance else 0
         p_call: Dict[str, torch.Tensor] = {}
         for idx in range(start, end):
             _e, pname, spec = PARAM_LIST[idx]
-            val = denormalize_tensor(u_candidates[:, idx], spec)
-            if c == 2:
+            val = denormalize_tensor(u_candidates[:, offset + idx], spec)
+            if c == 2 and not has_per_instance:
                 neutral = float(spec["neutral"])
                 if spec["morph"] == "linear":
                     val = neutral + 0.55 * (val - neutral)
@@ -114,6 +119,7 @@ def compute_turbo_step_loss(
     effect_lists: Sequence[Sequence[str]],
     active_multihot: torch.Tensor,
     u_prior: torch.Tensor,
+    order_positions: Optional[torch.Tensor] = None,
     sr: int = CLAP_SAMPLE_RATE,
     fx_weight: float = 0.55,
     vanilla_weight: float = 0.45,
@@ -129,7 +135,17 @@ def compute_turbo_step_loss(
     fast_dsp: bool = True,
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
     dev = fx_clap.device
-    out = turbo(z_text, z_dry_fx, z_dry_van, dry_stats, active_multihot, u_prior)
+    if order_positions is None:
+        order_positions = torch.stack([compute_order_positions(effs) for effs in effect_lists], dim=0).to(active_multihot.device)
+    out = turbo(
+        z_text,
+        z_dry_fx,
+        z_dry_van,
+        dry_stats,
+        active_multihot,
+        u_prior,
+        order_positions=order_positions,
+    )
     u_cands = out["u_candidates"]
     pred_scores = out["pred_scores"]
     param_mask = out["active_param_mask"]
@@ -209,7 +225,8 @@ def compute_turbo_step_loss(
         score_rank = torch.zeros((), device=turbo_dev)
 
     mask_sum = param_mask.sum(dim=-1, keepdim=True).clamp_min(1.0)
-    u0_dev = u_prior.to(turbo_dev).unsqueeze(1)
+    u0_norm = turbo._normalize_u_prior(u_prior, turbo_dev)
+    u0_dev = u0_norm.unsqueeze(1)
     anchor_per = ((u_cands - u0_dev).square() * param_mask.unsqueeze(1)).sum(dim=-1) / mask_sum
     anchor_loss = anchor_per.mean()
 
@@ -276,24 +293,32 @@ def _load_turbo_split(
     clip_idx_list: List[torch.Tensor] = []
     txt_list: List[torch.Tensor] = []
     seq_list: List[torch.Tensor] = []
-    mh_list: List[torch.Tensor] = []
+    cnt_list: List[torch.Tensor] = []
+    ord_list: List[torch.Tensor] = []
     pvec_list: List[torch.Tensor] = []
     stype_list: List[str] = []
     for sp in shard_paths:
         sh = torch.load(sp, map_location="cpu", weights_only=False)
+        n = int(sh["clip_idx"].shape[0])
         clip_idx_list.append(sh["clip_idx"])
         txt_list.append(sh["text_embs"].float())
         seq_list.append(sh["seq_tokens"])
-        mh_list.append(sh["effect_multihot"].float())
-        pvec_list.append(sh["param_vecs"].float())
-        stype_list.extend(list(sh.get("source_types", ["unknown"] * int(sh["clip_idx"].shape[0]))))
+        cnt_list.append(sh.get("effect_counts", sh["effect_multihot"]).float())
+        ord_list.append(sh.get("order_positions", torch.zeros((n, NUM_EFFECT_TYPES), dtype=torch.float32)).float())
+        if "instance_param_vecs" in sh:
+            pvec_list.append(sh["instance_param_vecs"].float())
+        else:
+            neut = torch.tensor(NEUTRAL_NORM_VEC, dtype=torch.float32).unsqueeze(0).expand(n, -1)
+            pvec_list.append(torch.cat([sh["param_vecs"].float(), neut], dim=-1))
+        stype_list.extend(list(sh.get("source_types", ["unknown"] * n)))
 
     clip_idx = torch.cat(clip_idx_list, dim=0)
     text_embs = torch.cat(txt_list, dim=0)
     seq_tokens = torch.cat(seq_list, dim=0)
-    effect_multihot = torch.cat(mh_list, dim=0)
+    effect_counts = torch.cat(cnt_list, dim=0)
+    order_positions = torch.cat(ord_list, dim=0)
     param_vecs = torch.cat(pvec_list, dim=0)
-    valid_indices = [i for i in range(seq_tokens.shape[0]) if float(effect_multihot[i].sum().item()) > 0.5]
+    valid_indices = [i for i in range(seq_tokens.shape[0]) if float(effect_counts[i].sum().item()) > 0.5]
     return {
         "clips": clips_cache["clips"],
         "dry_van_embs": clips_cache["dry_embs"].float(),
@@ -301,7 +326,8 @@ def _load_turbo_split(
         "clip_idx": clip_idx[valid_indices],
         "text_embs": text_embs[valid_indices],
         "seq_tokens": seq_tokens[valid_indices],
-        "effect_multihot": effect_multihot[valid_indices],
+        "effect_counts": effect_counts[valid_indices],
+        "order_positions": order_positions[valid_indices],
         "param_vecs": param_vecs[valid_indices],
         "source_types": [stype_list[i] for i in valid_indices],
     }
@@ -318,12 +344,12 @@ def _seq_tokens_to_effects(seq_row: torch.Tensor) -> List[str]:
     return effs
 
 
-def _effects_to_multihot(effs: Sequence[str]) -> torch.Tensor:
-    mh = torch.zeros((NUM_EFFECT_TYPES,), dtype=torch.float32)
+def _effects_to_counts(effs: Sequence[str]) -> torch.Tensor:
+    cnt = torch.zeros((NUM_EFFECT_TYPES,), dtype=torch.float32)
     for e in effs:
         if e in EFFECT_TO_IDX:
-            mh[EFFECT_TO_IDX[e]] = 1.0
-    return mh
+            cnt[EFFECT_TO_IDX[e]] = min(2.0, float(cnt[EFFECT_TO_IDX[e]].item()) + 1.0)
+    return cnt
 
 
 @torch.no_grad()
@@ -359,15 +385,17 @@ def _precompute_prior_assets(
     dry_van_embs = split_data["dry_van_embs"]
     dry_stats = split_data["dry_stats"]
     clip_idx = split_data["clip_idx"]
-    gt_mh = split_data["effect_multihot"]
+    gt_cnt = split_data["effect_counts"]
+    gt_ord = split_data["order_positions"]
     gt_seq = split_data["seq_tokens"]
 
     n = text_embs.shape[0]
     dev = prior.text_norm.weight.device
     n_modes = prior.num_modes
-    gt_u_modes = torch.empty((n, n_modes, PARAM_DIM), dtype=torch.float32)
-    pred_u_modes = torch.empty((n, n_modes, PARAM_DIM), dtype=torch.float32)
-    pred_mh = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
+    gt_u_modes = torch.empty((n, n_modes, INSTANCE_PARAM_DIM), dtype=torch.float32)
+    pred_u_modes = torch.empty((n, n_modes, INSTANCE_PARAM_DIM), dtype=torch.float32)
+    pred_cnt = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
+    pred_ord = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
     pred_effs: List[List[str]] = []
 
     for start in range(0, n, batch_size):
@@ -378,31 +406,128 @@ def _precompute_prior_assets(
             dry_van_embs[cidx].to(dev),
             dry_stats[cidx].to(dev),
         )
-        seqs_b, mh_b = prior.decode_sequence(ctx, sample=False)
+        seqs_b, cnt_b = prior.decode_sequence(ctx, sample=False, max_steps=8)
+        ord_rows: List[torch.Tensor] = []
         for local_i, seq_effs in enumerate(seqs_b):
             if not seq_effs:
                 fallback = _seq_tokens_to_effects(gt_seq[start + local_i])
                 seqs_b[local_i] = fallback
-                mh_b[local_i] = _effects_to_multihot(fallback).to(dev)
+                cnt_b[local_i] = _effects_to_counts(fallback).to(dev)
+            ord_rows.append(compute_order_positions(seqs_b[local_i]))
+        ord_b = torch.stack(ord_rows, dim=0).to(dev)
         pred_effs.extend(seqs_b)
-        pred_mh[start:end] = mh_b.cpu()
+        pred_cnt[start:end] = cnt_b.cpu()
+        pred_ord[start:end] = ord_b.cpu()
 
-        p_pi, p_mu, _ = prior.forward_params(ctx, mh_b)
+        p_pi, p_mu, _ = prior.forward_params(ctx, cnt_b, ord_b)
         p_ord = torch.argsort(p_pi, dim=-1, descending=True)
-        p_mu_sorted = torch.gather(p_mu, 1, p_ord.unsqueeze(-1).expand(-1, -1, PARAM_DIM))
+        p_mu_sorted = torch.gather(p_mu, 1, p_ord.unsqueeze(-1).expand(-1, -1, INSTANCE_PARAM_DIM))
         pred_u_modes[start:end] = p_mu_sorted.cpu()
 
-        g_pi, g_mu, _ = prior.forward_params(ctx, gt_mh[start:end].to(dev))
+        g_pi, g_mu, _ = prior.forward_params(ctx, gt_cnt[start:end].to(dev), gt_ord[start:end].to(dev))
         g_ord = torch.argsort(g_pi, dim=-1, descending=True)
-        g_mu_sorted = torch.gather(g_mu, 1, g_ord.unsqueeze(-1).expand(-1, -1, PARAM_DIM))
+        g_mu_sorted = torch.gather(g_mu, 1, g_ord.unsqueeze(-1).expand(-1, -1, INSTANCE_PARAM_DIM))
         gt_u_modes[start:end] = g_mu_sorted.cpu()
 
     return {
         "pred_effs": pred_effs,
-        "pred_mh": pred_mh,
+        "pred_cnt": pred_cnt,
+        "pred_ord": pred_ord,
         "pred_u_modes": pred_u_modes,
         "gt_u_modes": gt_u_modes,
     }
+
+
+@torch.no_grad()
+def reorder_turbo_modes_submodular(
+    turbo: FXTurboNet,
+    fx_clap: FXClapModel,
+    val_split: Dict[str, Any],
+    val_prior: Dict[str, Any],
+    clip_windows: Sequence[torch.Tensor],
+    dry_fx_embs: torch.Tensor,
+    val_indices: Sequence[int],
+    batch_size: int = 8,
+    sr: int = CLAP_SAMPLE_RATE,
+) -> Tuple[List[int], Dict[str, Any]]:
+    dev = fx_clap.device
+    turbo.eval()
+    n_m = turbo.num_candidates
+    all_scores: List[torch.Tensor] = []
+
+    for start in range(0, len(val_indices), batch_size):
+        b_idx = list(val_indices[start : start + batch_size])
+        idx_t = torch.tensor(b_idx, dtype=torch.long)
+        cidx = val_split["clip_idx"][idx_t]
+        eff_lists = [val_prior["pred_effs"][i] for i in b_idx]
+        out = turbo(
+            val_split["text_embs"][idx_t].to(dev),
+            dry_fx_embs[cidx].to(dev),
+            val_split["dry_van_embs"][cidx].to(dev),
+            val_split["dry_stats"][cidx].to(dev),
+            val_prior["pred_cnt"][idx_t].to(dev),
+            val_prior["pred_u_modes"][idx_t, 0].to(dev),
+            order_positions=val_prior["pred_ord"][idx_t].to(dev),
+        )
+        u_cands = out["u_candidates"]
+        bsz = u_cands.shape[0]
+        wet_list: List[torch.Tensor] = []
+        pen_list: List[torch.Tensor] = []
+        for b in range(bsz):
+            dry_b, _ = ensure_stereo_batch(clip_windows[int(cidx[b])].to(dev))
+            wet_raw_b, reg_b = render_u_candidates_differentiable(dry_b, sr, eff_lists[b], u_cands[b], fast=True)
+            peak_b = wet_raw_b.abs().amax(dim=(-2, -1))
+            clip_pen = torch.clamp(F.relu(peak_b - 1.42).square() * 0.20, max=0.40)
+            wet_b = torch.clamp(wet_raw_b, -1.5, 1.5)
+            wet_list.append(wet_b)
+            pen_list.append(torch.clamp(reg_b, max=0.25) + clip_pen)
+        wet_all = torch.cat(wet_list, dim=0)
+        pen_all = torch.stack(pen_list, dim=0)
+        wet_mels = fx_clap.frontend(wet_all)
+        z_dry_rep = dry_fx_embs[cidx].to(dev).unsqueeze(1).expand(bsz, n_m, -1).reshape(bsz * n_m, -1)
+        z_txt_rep = F.normalize(val_split["text_embs"][idx_t].to(dev).float(), dim=-1).unsqueeze(1).expand(bsz, n_m, -1).reshape(bsz * n_m, -1)
+        z_fx, _zw, z_van = fx_clap.encode_mel_both(wet_mels, dry_emb=z_dry_rep)
+        ens = 0.55 * (z_fx.float() * z_txt_rep).sum(dim=-1).view(bsz, n_m) + 0.45 * (z_van.float() * z_txt_rep).sum(dim=-1).view(bsz, n_m) - pen_all
+        all_scores.append(ens.cpu())
+
+    mat = torch.cat(all_scores, dim=0)
+    win_counts = torch.bincount(mat.argmax(dim=1), minlength=n_m).tolist()
+    win_rates = [float(c) / float(max(1, mat.shape[0])) for c in win_counts]
+
+    chosen: List[int] = []
+    remaining = list(range(n_m))
+    cur_best = torch.full((mat.shape[0],), -1e9)
+    for _ in range(n_m):
+        best_m = remaining[0]
+        best_val = -1e9
+        for cand_m in remaining:
+            cand_max = torch.maximum(cur_best, mat[:, cand_m])
+            mean_val = float(cand_max.mean().item())
+            if mean_val > best_val:
+                best_val = mean_val
+                best_m = cand_m
+        chosen.append(best_m)
+        remaining.remove(best_m)
+        cur_best = torch.maximum(cur_best, mat[:, best_m])
+
+    w_delta = turbo.delta_head.weight.data.view(n_m, INSTANCE_PARAM_DIM, -1)
+    b_delta = turbo.delta_head.bias.data.view(n_m, INSTANCE_PARAM_DIM)
+    perm_t = torch.tensor(chosen, dtype=torch.long, device=w_delta.device)
+    turbo.delta_head.weight.data.copy_(w_delta[perm_t].reshape_as(turbo.delta_head.weight.data))
+    turbo.delta_head.bias.data.copy_(b_delta[perm_t].reshape_as(turbo.delta_head.bias.data))
+    turbo.score_head.weight.data.copy_(turbo.score_head.weight.data[perm_t])
+    turbo.score_head.bias.data.copy_(turbo.score_head.bias.data[perm_t])
+
+    perm_mat = mat[:, chosen]
+    stats = {
+        "order": chosen,
+        "win_rates_before": win_rates,
+        "val_n": int(mat.shape[0]),
+        "mode0_after": float(perm_mat[:, 0].mean().item()),
+        "best4_after": float(perm_mat[:, : min(4, n_m)].max(dim=1).values.mean().item()),
+        "best8_after": float(perm_mat.max(dim=1).values.mean().item()),
+    }
+    return chosen, stats
 
 
 def _select_devices(device_arg: Optional[str], vanilla_device_arg: Optional[str]) -> Tuple[torch.device, torch.device]:
@@ -426,7 +551,7 @@ def _select_devices(device_arg: Optional[str], vanilla_device_arg: Optional[str]
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset-dir", type=str, default="/home/obo/data/semantifx_v2/dataset")
+    parser.add_argument("--dataset-dir", type=str, default="/home/obo/data/semantifx_v2/dataset_v23")
     parser.add_argument("--fx-clap-dir", type=str, default=None)
     parser.add_argument("--fx-prior-path", type=str, default=None)
     parser.add_argument("--output-dir", type=str, default=str(Path(__file__).resolve().parents[3] / "checkpoints" / "fx_turbo"))
@@ -442,9 +567,10 @@ def main() -> None:
     parser.add_argument("--max-delta", type=float, default=3.5)
     parser.add_argument("--window-s", type=float, default=4.5)
     parser.add_argument("--max-steps-per-epoch", type=int, default=800)
-    parser.add_argument("--eval-batches", type=int, default=60)
+    parser.add_argument("--eval-batches", type=int, default=80)
     parser.add_argument("--resume-from", type=str, default=None)
-    parser.add_argument("--studio-fraction", type=float, default=0.95)
+    parser.add_argument("--studio-fraction", type=float, default=0.92)
+    parser.add_argument("--reorder-modes-on-val", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -486,25 +612,22 @@ def main() -> None:
         turbo = FXTurboNet(num_candidates=args.num_candidates, max_delta=args.max_delta).to(fx_dev)
         with torch.no_grad():
             turbo.delta_head.weight.mul_(0.05)
-            b_view = turbo.delta_head.bias.view(args.num_candidates, PARAM_DIM)
+            b_view = turbo.delta_head.bias.view(args.num_candidates, INSTANCE_PARAM_DIM)
             b_view[0].zero_()
             if args.num_candidates > 1:
                 b_view[1:].normal_(0.0, 0.12)
 
     n_params = sum(p.numel() for p in turbo.parameters())
-    studio_train_idx = [
-        i for i, st in enumerate(train_split["source_types"]) if st in ("single", "compound")
-    ]
-    social_train_idx = [
-        i for i, st in enumerate(train_split["source_types"]) if st not in ("single", "compound")
-    ]
+    primary_types = ("single", "compound", "creative_single", "creative_compound")
+    studio_train_idx = [i for i, st in enumerate(train_split["source_types"]) if st in primary_types]
+    social_train_idx = [i for i, st in enumerate(train_split["source_types"]) if st not in primary_types]
     if not studio_train_idx:
         studio_train_idx = list(range(train_split["clip_idx"].shape[0]))
     if not social_train_idx:
         social_train_idx = list(studio_train_idx)
 
     print(
-        "FXTurboNet params: %.2fM (%d) | studio_train=%d | other_train=%d | val=%d"
+        "FXTurboNet params: %.2fM (%d) | primary_train=%d | other_train=%d | val=%d"
         % (n_params / 1e6, n_params, len(studio_train_idx), len(social_train_idx), val_split["clip_idx"].shape[0]),
         flush=True,
     )
@@ -544,7 +667,8 @@ def main() -> None:
         z_dvan_rows: List[torch.Tensor] = []
         stats_rows: List[torch.Tensor] = []
         eff_lists: List[List[str]] = []
-        mh_rows: List[torch.Tensor] = []
+        cnt_rows: List[torch.Tensor] = []
+        ord_rows: List[torch.Tensor] = []
         u0_rows: List[torch.Tensor] = []
 
         for i in idx_batch:
@@ -555,24 +679,27 @@ def main() -> None:
             stats_rows.append(train_split["dry_stats"][c_i])
 
             r = random.random()
-            if r < 0.55:
+            if r < 0.52:
                 z_t = train_split["text_embs"][i]
                 effs = train_prior["pred_effs"][i]
-                mh = train_prior["pred_mh"][i]
+                cnt = train_prior["pred_cnt"][i]
+                ord_p = train_prior["pred_ord"][i]
                 u0 = train_prior["pred_u_modes"][i, 0]
-            elif r < 0.72:
+            elif r < 0.68:
                 z_t = train_split["text_embs"][i]
                 effs = train_prior["pred_effs"][i]
-                mh = train_prior["pred_mh"][i]
+                cnt = train_prior["pred_cnt"][i]
+                ord_p = train_prior["pred_ord"][i]
                 m_pick = random.randint(1, prior.num_modes - 1)
                 u0 = train_prior["pred_u_modes"][i, m_pick]
-            elif r < 0.85:
+            elif r < 0.84:
                 z_t = train_split["text_embs"][i]
                 effs = _seq_tokens_to_effects(train_split["seq_tokens"][i])
-                mh = train_split["effect_multihot"][i]
+                cnt = train_split["effect_counts"][i]
+                ord_p = train_split["order_positions"][i]
                 m_pick = 0 if random.random() < 0.7 else random.randint(1, prior.num_modes - 1)
                 u0 = train_prior["gt_u_modes"][i, m_pick]
-            elif r < 0.93:
+            elif r < 0.92:
                 zt_i = F.normalize(train_split["text_embs"][i], dim=-1)
                 j = random.choice(studio_train_idx)
                 for _ in range(8):
@@ -589,27 +716,31 @@ def main() -> None:
                 for e in eff_a + eff_b:
                     if len(merged) >= 6:
                         break
-                    if counts_m.get(e, 0) < 1:
+                    if counts_m.get(e, 0) < 2:
                         merged.append(e)
-                        counts_m[e] = 1
+                        counts_m[e] = counts_m.get(e, 0) + 1
                 effs = merged if merged else eff_a
-                mh = _effects_to_multihot(effs)
+                cnt = _effects_to_counts(effs)
+                ord_p = compute_order_positions(effs)
                 u0 = 0.5 * (train_prior["pred_u_modes"][i, 0] + train_prior["gt_u_modes"][j, 0])
             else:
                 z_t = train_split["text_embs"][i]
                 if random.random() < 0.5:
                     effs = train_prior["pred_effs"][i]
-                    mh = train_prior["pred_mh"][i]
+                    cnt = train_prior["pred_cnt"][i]
+                    ord_p = train_prior["pred_ord"][i]
                     u_base = train_prior["pred_u_modes"][i, 0]
                 else:
                     effs = _seq_tokens_to_effects(train_split["seq_tokens"][i])
-                    mh = train_split["effect_multihot"][i]
+                    cnt = train_split["effect_counts"][i]
+                    ord_p = train_split["order_positions"][i]
                     u_base = train_split["param_vecs"][i]
                 u0 = torch.clamp(u_base + torch.randn_like(u_base) * 0.15, 0.02, 0.98)
 
             z_txt_rows.append(z_t)
             eff_lists.append(effs)
-            mh_rows.append(mh)
+            cnt_rows.append(cnt)
+            ord_rows.append(ord_p)
             u0_rows.append(u0)
 
         return compute_turbo_step_loss(
@@ -621,8 +752,9 @@ def main() -> None:
             z_dry_van=torch.stack(z_dvan_rows, dim=0).to(fx_dev),
             dry_stats=torch.stack(stats_rows, dim=0).to(fx_dev),
             effect_lists=eff_lists,
-            active_multihot=torch.stack(mh_rows, dim=0).to(fx_dev),
+            active_multihot=torch.stack(cnt_rows, dim=0).to(fx_dev),
             u_prior=torch.stack(u0_rows, dim=0).to(fx_dev),
+            order_positions=torch.stack(ord_rows, dim=0).to(fx_dev),
             fast_dsp=True,
         )
 
@@ -631,7 +763,8 @@ def main() -> None:
         cidx = val_split["clip_idx"][idx_t]
         dry_wins = [clip_windows[int(c)] for c in cidx.tolist()]
         eff_lists = [val_prior["pred_effs"][i] for i in idx_batch]
-        mh = val_prior["pred_mh"][idx_t].to(fx_dev)
+        cnt = val_prior["pred_cnt"][idx_t].to(fx_dev)
+        ord_p = val_prior["pred_ord"][idx_t].to(fx_dev)
         u0 = val_prior["pred_u_modes"][idx_t, 0].to(fx_dev)
         return compute_turbo_step_loss(
             turbo=turbo,
@@ -642,16 +775,17 @@ def main() -> None:
             z_dry_van=val_split["dry_van_embs"][cidx].to(fx_dev),
             dry_stats=val_split["dry_stats"][cidx].to(fx_dev),
             effect_lists=eff_lists,
-            active_multihot=mh,
+            active_multihot=cnt,
             u_prior=u0,
+            order_positions=ord_p,
             fast_dsp=True,
         )
 
-    studio_val_idx = [i for i, st in enumerate(val_split["source_types"]) if st in ("single", "compound")]
-    if not studio_val_idx:
-        studio_val_idx = list(range(val_split["clip_idx"].shape[0]))
-    val_stride = max(1, len(studio_val_idx) // max(1, args.eval_batches * args.batch_size))
-    val_indices_fixed = studio_val_idx[::val_stride][: args.eval_batches * args.batch_size]
+    primary_val_idx = [i for i, st in enumerate(val_split["source_types"]) if st in primary_types]
+    if not primary_val_idx:
+        primary_val_idx = list(range(val_split["clip_idx"].shape[0]))
+    val_stride = max(1, len(primary_val_idx) // max(1, args.eval_batches * args.batch_size))
+    val_indices_fixed = primary_val_idx[::val_stride][: args.eval_batches * args.batch_size]
     val_num_batches = max(1, len(val_indices_fixed) // args.batch_size)
 
     with torch.no_grad():
@@ -675,7 +809,7 @@ def main() -> None:
             seed_ens_sum += float(ens_seed.mean().item())
             seed_batches += 1
         baseline_prior_ens = seed_ens_sum / max(1, seed_batches)
-    print("Studio Val baseline (FXPriorNet mode-0, n=%d): ens=%.4f" % (len(val_indices_fixed), baseline_prior_ens), flush=True)
+    print("Combined Val baseline (FXPriorNet mode-0, n=%d): ens=%.4f" % (len(val_indices_fixed), baseline_prior_ens), flush=True)
 
     studio_pool: List[int] = []
     social_pool: List[int] = []
@@ -813,12 +947,38 @@ def main() -> None:
                 extra_meta={"best_epoch": epoch, "best_val": row, "n_params": n_params, "baseline_prior_ens": baseline_prior_ens},
             )
 
+    reorder_stats: Optional[Dict[str, Any]] = None
+    if args.reorder_modes_on_val and (out_dir / "turbo.pt").exists():
+        best_turbo = FXTurboNet.load_checkpoint(out_dir / "turbo.pt", map_location=fx_dev)
+        chosen_order, reorder_stats = reorder_turbo_modes_submodular(
+            turbo=best_turbo,
+            fx_clap=fx_clap,
+            val_split=val_split,
+            val_prior=val_prior,
+            clip_windows=clip_windows,
+            dry_fx_embs=dry_fx_embs,
+            val_indices=val_indices_fixed,
+            batch_size=8,
+            sr=CLAP_SAMPLE_RATE,
+        )
+        best_turbo.save_checkpoint(
+            out_dir / "turbo.pt",
+            extra_meta={
+                "n_params": n_params,
+                "baseline_prior_ens": baseline_prior_ens,
+                "submodular_order": chosen_order,
+                "submodular_val_stats": reorder_stats,
+            },
+        )
+        print("Submodular val mode reorder:", json.dumps(reorder_stats, indent=2), flush=True)
+
     with open(out_dir / "train_history.json", "w") as f:
         json.dump(
             {
                 "history": history,
                 "best_val_sel_score": best_val_score,
                 "baseline_prior_ens": baseline_prior_ens,
+                "submodular_val_stats": reorder_stats,
             },
             f,
             indent=2,

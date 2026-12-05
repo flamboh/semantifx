@@ -30,6 +30,7 @@ class ShardedMelDataset(Dataset):
         txt_list: List[torch.Tensor] = []
         ntxt_list: List[torch.Tensor] = []
         has_ntxt_list: List[torch.Tensor] = []
+        is_creative_list: List[torch.Tensor] = []
         for sp in shard_paths:
             shard = torch.load(sp, map_location="cpu", weights_only=False)
             clip_idx_list.append(shard["clip_idx"])
@@ -38,12 +39,17 @@ class ShardedMelDataset(Dataset):
             txt_list.append(shard["text_embs"])
             ntxt_list.append(shard["neg_text_embs"])
             has_ntxt_list.append(shard["has_neg_text"])
+            stypes = shard.get("source_types", ["single"] * int(shard["clip_idx"].shape[0]))
+            is_creative_list.append(
+                torch.tensor([str(s).startswith("creative_") for s in stypes], dtype=torch.bool)
+            )
         self.clip_idx = torch.cat(clip_idx_list, dim=0)
         self.wet_mels = torch.cat(wet_list, dim=0)
         self.neg_mels = torch.cat(neg_list, dim=0)
         self.text_embs = torch.cat(txt_list, dim=0)
         self.neg_text_embs = torch.cat(ntxt_list, dim=0)
         self.has_neg_text = torch.cat(has_ntxt_list, dim=0)
+        self.is_creative = torch.cat(is_creative_list, dim=0)
 
     def __len__(self) -> int:
         return int(self.clip_idx.shape[0])
@@ -57,6 +63,7 @@ class ShardedMelDataset(Dataset):
             self.text_embs[idx],
             self.neg_text_embs[idx],
             self.has_neg_text[idx],
+            self.is_creative[idx],
         )
 
 
@@ -108,13 +115,18 @@ def evaluate_val(
     total_r1 = 0.0
     total_loud_diff = 0.0
     n_batches = 0
-    for wet_m, neg_m, dry_m, txt_e, ntxt_e, has_ntxt in loader:
+    studio_correct = 0.0
+    studio_total = 0.0
+    creative_correct = 0.0
+    creative_total = 0.0
+    for wet_m, neg_m, dry_m, txt_e, ntxt_e, has_ntxt, is_cre in loader:
         wet_m = wet_m.unsqueeze(1).to(device, dtype=torch.float32, non_blocking=True)
         neg_m = neg_m.unsqueeze(1).to(device, dtype=torch.float32, non_blocking=True)
         dry_m = dry_m.unsqueeze(1).to(device, dtype=torch.float32, non_blocking=True)
         txt_e = F.normalize(txt_e.to(device, dtype=torch.float32, non_blocking=True), dim=-1)
         ntxt_e = F.normalize(ntxt_e.to(device, dtype=torch.float32, non_blocking=True), dim=-1)
         has_ntxt = has_ntxt.to(device, non_blocking=True)
+        is_cre = is_cre.to(device, non_blocking=True)
 
         with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
             z_fx_pos, z_wet_pos = model.encode_mel_delta(wet_m, dry_mels=dry_m)
@@ -126,6 +138,16 @@ def evaluate_val(
         l_delta, h_acc = _contrastive_loss_with_hard_neg(z_fx_pos, z_fx_neg, txt_e, ntxt_e, has_ntxt, scale)
         l_wet, _ = _contrastive_loss_with_hard_neg(z_wet_pos, z_wet_neg, txt_e, ntxt_e, has_ntxt, scale)
         loss = 0.7 * l_delta + 0.3 * l_wet
+
+        pos_sim = (txt_e * z_fx_pos).sum(dim=-1)
+        neg_sim = (txt_e * z_fx_neg).sum(dim=-1)
+        correct = (pos_sim > neg_sim).float()
+        if is_cre.any():
+            creative_correct += float(correct[is_cre].sum().item())
+            creative_total += float(is_cre.sum().item())
+        if (~is_cre).any():
+            studio_correct += float(correct[~is_cre].sum().item())
+            studio_total += float((~is_cre).sum().item())
 
         sim = txt_e @ z_fx_pos.T
         preds = sim.argmax(dim=-1)
@@ -141,6 +163,8 @@ def evaluate_val(
     return {
         "val_loss": total_loss / max(1, n_batches),
         "val_hard_acc": total_hard_acc / max(1, n_batches),
+        "val_studio_hacc": studio_correct / max(1.0, studio_total),
+        "val_creative_hacc": creative_correct / max(1.0, creative_total),
         "val_batch_r1": total_r1 / max(1, n_batches),
         "val_loud_delta": total_loud_diff / max(1, n_batches),
     }
@@ -148,11 +172,12 @@ def evaluate_val(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset-dir", type=str, default="/home/obo/data/semantifx_v2/dataset")
+    parser.add_argument("--dataset-dir", type=str, default="/home/obo/data/semantifx_v2/dataset_v23")
     parser.add_argument("--output-dir", type=str, default="/home/obo/data/semantifx_v2/checkpoints/fx_clap")
-    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--warm-start-adapter", type=str, default=None)
+    parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=2.5e-4)
+    parser.add_argument("--lr", type=float, default=1.4e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=float, default=32.0)
@@ -199,7 +224,9 @@ def main() -> None:
         drop_last=False,
     )
 
+    warm_dir = args.warm_start_adapter if (args.warm_start_adapter and (Path(args.warm_start_adapter) / "fx_clap_adapter.pt").exists()) else None
     model = FXClapModel.from_pretrained(
+        adapter_dir=warm_dir,
         device=device,
         local_files_only=True,
         lora_r=args.lora_r,
@@ -212,8 +239,8 @@ def main() -> None:
     n_total = sum(p.numel() for p in model.parameters())
     if is_main:
         print(
-            "FX-CLAP ready on %d GPU(s): trainable=%.2fM / total=%.2fM (audio LoRAs=%d, proj LoRAs=%d)"
-            % (world_size, n_trainable / 1e6, n_total / 1e6, model.num_audio_lora, model.num_proj_lora),
+            "FX-CLAP ready on %d GPU(s): trainable=%.2fM / total=%.2fM | warm_start=%s | train=%d val=%d"
+            % (world_size, n_trainable / 1e6, n_total / 1e6, str(warm_dir), len(train_ds), len(val_ds)),
             flush=True,
         )
 
@@ -245,7 +272,7 @@ def main() -> None:
         running_hacc = 0.0
         n_steps = 0
 
-        for wet_m, neg_m, dry_m, txt_e, ntxt_e, has_ntxt in train_loader:
+        for wet_m, neg_m, dry_m, txt_e, ntxt_e, has_ntxt, _is_cre in train_loader:
             wet_m = wet_m.unsqueeze(1).to(device, dtype=torch.float32, non_blocking=True)
             neg_m = neg_m.unsqueeze(1).to(device, dtype=torch.float32, non_blocking=True)
             dry_m = dry_m.unsqueeze(1).to(device, dtype=torch.float32, non_blocking=True)
@@ -294,7 +321,12 @@ def main() -> None:
 
         if is_main:
             val_metrics = evaluate_val(model, val_loader, device)
-            score = val_metrics["val_hard_acc"] + 0.5 * val_metrics["val_batch_r1"] - 2.0 * val_metrics["val_loud_delta"]
+            score = (
+                0.5 * val_metrics["val_studio_hacc"]
+                + 0.5 * val_metrics["val_creative_hacc"]
+                + 0.4 * val_metrics["val_batch_r1"]
+                - 2.0 * val_metrics["val_loud_delta"]
+            )
             row = {
                 "epoch": epoch,
                 "train_loss": running_loss / max(1, n_steps),
@@ -306,14 +338,15 @@ def main() -> None:
             }
             history.append(row)
             print(
-                "Epoch %02d/%02d | tr_loss=%.4f tr_hacc=%.3f | val_loss=%.4f val_hacc=%.3f val_r1=%.3f loud_d=%.4f alpha=%.3f (%.1fs)"
+                "Epoch %02d/%02d | tr_loss=%.4f tr_hacc=%.3f | val_loss=%.4f stu=%.3f cre=%.3f r1=%.3f loud_d=%.4f alpha=%.3f (%.1fs)"
                 % (
                     epoch,
                     args.epochs,
                     row["train_loss"],
                     row["train_hard_acc"],
                     row["val_loss"],
-                    row["val_hard_acc"],
+                    row["val_studio_hacc"],
+                    row["val_creative_hacc"],
                     row["val_batch_r1"],
                     row["val_loud_delta"],
                     row["alpha"],

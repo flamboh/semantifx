@@ -1,5 +1,7 @@
 #pragma once
 
+#include "EditorModel.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -19,6 +21,15 @@ struct HealthInfo
     std::vector<std::string> gpuNames;
     double latencyMs { 0.0 };
     std::string error;
+};
+
+struct AnalyzeRequest
+{
+    static constexpr std::size_t kMaxAvoidChains = 4;
+
+    float explore { 0.0f };
+    bool deepPolish { true };
+    std::vector<ChainState> avoidChains;
 };
 
 struct StreamCallbacks
@@ -54,6 +65,7 @@ public:
 
     bool ensureLocalWorkerRunning (const std::string& localUrl = "http://127.0.0.1:8421");
 
+    static std::string appendAnalyzeOptions (const std::string& requestJson, const AnalyzeRequest& options);
     static std::string normalizeBaseUrl (const std::string& url);
     static std::string httpToWebSocketUrl (const std::string& baseUrl, const std::string& path);
 

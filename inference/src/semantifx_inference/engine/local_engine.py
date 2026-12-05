@@ -12,7 +12,13 @@ from ..ml.clap_frontend import CLAP_SAMPLE_RATE, audio_stats_to_vector, extract_
 from ..ml.fx_clap import FXClapModel
 from ..ml.fx_prior import FXPriorNet
 from ..ml.fx_turbo import FXTurboNet
-from ..ml.param_codec import normalize_chain_params
+from ..ml.param_codec import (
+    EFFECT_ORDER,
+    INSTANCE_PARAM_DIM,
+    NUM_EFFECT_TYPES,
+    chain_distance,
+    normalize_chain_params,
+)
 from .acceptance import (
     compute_ab_makeup_db,
     extract_loudest_window_with_bounds,
@@ -72,6 +78,36 @@ def resolve_turbo_checkpoint_path(fx_turbo_path: Optional[str | Path] = None) ->
     return next((p for p in candidates if p.exists()), candidates[0])
 
 
+def _select_diverse_seeds(
+    seed_pool: Sequence[List[Dict[str, Any]]],
+    max_seeds: int,
+    avoid_list: Sequence[List[Dict[str, Any]]],
+) -> List[List[Dict[str, Any]]]:
+    cleaned = [normalize_chain_params(c) for c in seed_pool if len(c) > 0]
+    if not cleaned:
+        return []
+    if avoid_list:
+        cleaned.sort(
+            key=lambda c: min(chain_distance(c, av) for av in avoid_list),
+            reverse=True,
+        )
+    chosen: List[List[Dict[str, Any]]] = []
+    seen_sigs: set[Tuple[str, ...]] = set()
+    for c in cleaned:
+        if len(chosen) >= max_seeds:
+            break
+        sig = tuple(s["effect_type"] for s in c if not s.get("bypassed", False))
+        if sig not in seen_sigs:
+            chosen.append(c)
+            seen_sigs.add(sig)
+    for c in cleaned:
+        if len(chosen) >= max_seeds:
+            break
+        if c not in chosen:
+            chosen.append(c)
+    return chosen
+
+
 class LocalEngine:
     def __init__(
         self,
@@ -111,23 +147,15 @@ class LocalEngine:
             dummy_stats = torch.zeros((1, 10), device=self.prior_device, dtype=torch.float32)
             self.prior.predict_instant(dummy_txt, dummy_txt, dummy_stats)
             if self.turbo is not None:
-                dummy_mh = torch.zeros((1, 7), device=self.prior_device, dtype=torch.float32)
-                dummy_u = torch.full((1, 54), 0.5, device=self.prior_device, dtype=torch.float32)
-                self.turbo(dummy_txt, dummy_txt, dummy_txt, dummy_stats, dummy_mh, dummy_u)
+                dummy_cnt = torch.zeros((1, NUM_EFFECT_TYPES), device=self.prior_device, dtype=torch.float32)
+                dummy_u = torch.full((1, INSTANCE_PARAM_DIM), 0.5, device=self.prior_device, dtype=torch.float32)
+                self.turbo(dummy_txt, dummy_txt, dummy_txt, dummy_stats, dummy_cnt, dummy_u)
             _get_reverb_basis(CLAP_SAMPLE_RATE, self.device, torch.float32)
             dummy_wav = torch.zeros((1, 2, 1024), device=self.device, dtype=torch.float32)
             render_chain(
                 dummy_wav,
                 CLAP_SAMPLE_RATE,
-                [
-                    {"effect_type": "filter", "parameters": {}},
-                    {"effect_type": "eq", "parameters": {}},
-                    {"effect_type": "saturation", "parameters": {}},
-                    {"effect_type": "compressor", "parameters": {}},
-                    {"effect_type": "modulation", "parameters": {}},
-                    {"effect_type": "delay", "parameters": {}},
-                    {"effect_type": "reverb", "parameters": {}},
-                ],
+                [{"effect_type": eff, "parameters": {}} for eff in EFFECT_ORDER],
                 fast=True,
             )
 
@@ -186,10 +214,16 @@ class LocalEngine:
         optimize: bool = True,
         refine_steps: int = 8,
         k_candidates: int = 4,
+        explore: float = 0.0,
+        deep_polish: bool = True,
+        polish_steps: int = 6,
+        avoid_chains: Optional[Sequence[Sequence[Mapping[str, Any]]]] = None,
         event_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
+        exp_val = max(0.0, min(1.0, float(explore)))
+        avoid_list = [normalize_chain_params(c) for c in (avoid_chains or []) if c]
         dry_feats = self.get_dry_features(audio, sr=sr, capture_id=capture_id)
         window = dry_feats["window"]
         win_start_s = float(dry_feats["window_start_s"])
@@ -197,6 +231,7 @@ class LocalEngine:
         text_emb = self.fx_clap.encode_text(prompt, normalize=True)
 
         allow_struct = True
+        extra_prior_cands: List[List[Dict[str, Any]]] = []
         if mode == "refine" and current_chain is not None and len(current_chain) > 0:
             allow_struct = prompt_requests_structure_change(prompt)
             seed_chain, applied = apply_refine_heuristics(
@@ -207,26 +242,40 @@ class LocalEngine:
             preview_source = "refine_seed"
             intent_hint = ("Applied %s" % ", ".join(applied)) if applied else None
             prior_pred_extra: Dict[str, Any] = {"mode_weights": [1.0, 0.0, 0.0, 0.0]}
-            extra_prior_cands: List[List[Dict[str, Any]]] = []
         else:
-            prior_out = self.prior.predict_instant(
-                text_emb=text_emb,
-                dry_emb=dry_feats["dry_vanilla_emb"],
-                dry_stats=dry_feats["dry_stats"],
-            )
-            seed_chain = prior_out["chain"]
-            preview_source = "prior_instant"
-            intent_hint = None
-            prior_pred_extra = {"mode_weights": prior_out["mode_weights"]}
-            extra_prior_cands = []
-            if optimize and self.turbo is None and k_candidates > 1:
+            prior_exp = max(exp_val, 0.45 if avoid_list else 0.0)
+            if exp_val > 0.05 or avoid_list:
                 sampled = self.prior.sample_candidates(
                     text_emb=text_emb,
                     dry_emb=dry_feats["dry_vanilla_emb"],
                     dry_stats=dry_feats["dry_stats"],
-                    k=k_candidates,
+                    k=max(6, k_candidates + 2),
+                    explore=prior_exp,
                 )
-                extra_prior_cands = sampled[1:]
+                diverse = _select_diverse_seeds(sampled, max_seeds=3 if (optimize and refine_steps > 0) else 1, avoid_list=avoid_list)
+                seed_chain = diverse[0] if diverse else (sampled[0] if sampled else [])
+                extra_prior_cands = diverse[1:]
+                prior_pred_extra = {"mode_weights": [0.25, 0.25, 0.25, 0.25]}
+            else:
+                prior_out = self.prior.predict_instant(
+                    text_emb=text_emb,
+                    dry_emb=dry_feats["dry_vanilla_emb"],
+                    dry_stats=dry_feats["dry_stats"],
+                    explore=0.0,
+                )
+                seed_chain = prior_out["chain"]
+                prior_pred_extra = {"mode_weights": prior_out["mode_weights"]}
+                if optimize and self.turbo is None and k_candidates > 1:
+                    sampled = self.prior.sample_candidates(
+                        text_emb=text_emb,
+                        dry_emb=dry_feats["dry_vanilla_emb"],
+                        dry_stats=dry_feats["dry_stats"],
+                        k=k_candidates,
+                        explore=0.0,
+                    )
+                    extra_prior_cands = sampled[1:]
+            preview_source = "prior_instant"
+            intent_hint = None
 
         turbo_k = max(1, min(self.turbo.num_candidates, int(k_candidates))) if self.turbo is not None else 1
         turbo_cands: List[List[Dict[str, Any]]] = []
@@ -234,14 +283,21 @@ class LocalEngine:
         turbo_instant_chain: Optional[List[Dict[str, Any]]] = None
         if self.turbo is not None and seed_chain:
             if mode == "shape" or (optimize and refine_steps > 0):
-                req_k = turbo_k if (optimize and refine_steps > 0) else 1
+                turbo_exp = max(exp_val, 0.35 if avoid_list else 0.0)
+                if optimize and refine_steps > 0 and (exp_val > 0.05 or avoid_list) and extra_prior_cands:
+                    seed_batch = [seed_chain] + extra_prior_cands[:2]
+                    per_seed_k = max(2, min(4, (turbo_k + 2) // len(seed_batch) + 1))
+                else:
+                    seed_batch = [seed_chain]
+                    per_seed_k = turbo_k if (optimize and refine_steps > 0) else 1
                 turbo_cands, turbo_scores = self.turbo.refine_seed_chains(
                     z_text=text_emb,
                     z_dry_fx=dry_feats["dry_fx_emb"],
                     z_dry_van=dry_feats["dry_vanilla_emb"],
                     dry_stats=dry_feats["dry_stats"],
-                    seed_chains=[seed_chain],
-                    top_k_per_seed=req_k,
+                    seed_chains=seed_batch,
+                    top_k_per_seed=per_seed_k,
+                    explore=turbo_exp,
                 )
                 if mode == "shape" and turbo_cands:
                     turbo_instant_chain = normalize_chain_params(turbo_cands[0])
@@ -292,6 +348,7 @@ class LocalEngine:
                     "accepted_optimization": True,
                     "scores": {
                         "predicted_ensemble_score": float(turbo_scores[0]) if turbo_scores else 0.0,
+                        "explore": exp_val,
                     },
                     "preview_latency_ms": preview_ms,
                     "latency_ms": total_ms,
@@ -306,6 +363,8 @@ class LocalEngine:
                 text_emb=text_emb,
                 candidates=eval_cands,
                 sr=sr,
+                explore=exp_val,
+                avoid_chains=avoid_list,
                 dry_fx_emb=dry_feats["dry_fx_emb"],
                 dry_mel=dry_feats["dry_mel"],
                 dry_corr=dry_feats["dry_corr"],
@@ -326,11 +385,25 @@ class LocalEngine:
                     "fx_clap_cos": win["fx_clap_cos"],
                     "vanilla_clap_cos": win["vanilla_clap_cos"],
                     "ensemble_score": win["ensemble_score"],
+                    "min_avoid_distance": win["min_avoid_distance"],
+                    "explore": exp_val,
                 },
                 "preview_latency_ms": preview_ms,
                 "latency_ms": total_ms,
                 **prior_pred_extra,
             }
+
+        def _prog(step: int, total: int, best_cos: float) -> None:
+            if event_cb is not None:
+                event_cb(
+                    {
+                        "type": "progress",
+                        "step": step,
+                        "total_steps": total,
+                        "fraction": float(step) / float(max(1, total)),
+                        "score": best_cos,
+                    }
+                )
 
         if self.turbo is not None:
             if event_cb is not None:
@@ -339,6 +412,9 @@ class LocalEngine:
             candidates: List[Tuple[str, List[Dict[str, Any]]]] = [
                 (preview_source, normalize_chain_params(seed_chain)),
             ]
+            for idx_ep, ep in enumerate(extra_prior_cands):
+                proj_ep = project_params_onto_structure(seed_chain, ep) if preserve_structure else ep
+                candidates.append(("prior_alt_%d" % idx_ep, normalize_chain_params(proj_ep)))
             for idx_t, tc in enumerate(turbo_cands):
                 proj = project_params_onto_structure(seed_chain, tc) if preserve_structure else tc
                 candidates.append(("turbo_k%d_%d" % (turbo_k, idx_t), normalize_chain_params(proj)))
@@ -351,12 +427,81 @@ class LocalEngine:
                 candidates=candidates,
                 sr=sr,
                 accept_margin=0.0,
+                explore=exp_val,
+                avoid_chains=avoid_list,
                 dry_fx_emb=dry_feats["dry_fx_emb"],
                 dry_mel=dry_feats["dry_mel"],
                 dry_corr=dry_feats["dry_corr"],
                 fast_dsp=True,
             )
             win = scored["winner"]
+            accepted_opt = bool(scored["accepted_optimization"])
+            deep_polished = False
+
+            if (
+                deep_polish
+                and polish_steps > 0
+                and len(win["chain"]) > 0
+                and (cancel_check is None or not cancel_check())
+            ):
+                if event_cb is not None:
+                    event_cb({"type": "stage", "stage": "polishing"})
+                anchor_w = 0.14 if mode == "refine" else 0.02
+                polished = optimize_chains_batched(
+                    fx_clap=self.fx_clap,
+                    dry_window=window,
+                    text_emb=text_emb,
+                    seed_chains=[win["chain"]],
+                    sr=sr,
+                    steps=int(polish_steps),
+                    lr=0.095,
+                    anchor_weight=anchor_w,
+                    dry_fx_emb=dry_feats["dry_fx_emb"],
+                    fast=True,
+                    ensemble_loss=True,
+                    explore=exp_val,
+                    avoid_chains=avoid_list,
+                    progress_cb=_prog,
+                    cancel_check=cancel_check,
+                )
+                if polished and (cancel_check is None or not cancel_check()):
+                    proj_p = project_params_onto_structure(seed_chain, polished[0]) if preserve_structure else polished[0]
+                    polish_pool: List[Tuple[str, List[Dict[str, Any]]]] = [
+                        ("prior_instant", win["chain"]),
+                        ("local_deep_polish", normalize_chain_params(proj_p)),
+                    ]
+                    rescored = score_candidates_independent(
+                        fx_clap=self.fx_clap,
+                        dry_audio=window,
+                        text_emb=text_emb,
+                        candidates=polish_pool,
+                        sr=sr,
+                        accept_margin=0.0,
+                        explore=exp_val,
+                        avoid_chains=None,
+                        dry_fx_emb=dry_feats["dry_fx_emb"],
+                        dry_mel=dry_feats["dry_mel"],
+                        dry_corr=dry_feats["dry_corr"],
+                        fast_dsp=True,
+                        two_stage_mps=False,
+                    )
+                    cand_p = rescored["candidates"][1]
+                    cand_base = rescored["candidates"][0]
+                    dist_ok = True
+                    p_avoid_d = 1.0
+                    if avoid_list:
+                        p_avoid_d = min(chain_distance(cand_p["chain"], av) for av in avoid_list)
+                        dist_ok = p_avoid_d >= min(0.06, float(win["min_avoid_distance"]))
+                    if (
+                        cand_p["sanity_penalty"] == 0.0
+                        and cand_p["ensemble_score"] > cand_base["ensemble_score"]
+                        and dist_ok
+                    ):
+                        win = dict(cand_p)
+                        win["min_avoid_distance"] = float(p_avoid_d)
+                        accepted_opt = True
+                        deep_polished = True
+
             total_ms = (time.perf_counter() - t0) * 1000.0
             final_note = build_engineer_note(
                 win["chain"],
@@ -373,12 +518,15 @@ class LocalEngine:
                 "analyzed_window_start_s": win_start_s,
                 "analyzed_window_end_s": win_end_s,
                 "source": win["source"],
-                "accepted_optimization": scored["accepted_optimization"],
+                "accepted_optimization": accepted_opt,
                 "scores": {
                     "fx_clap_cos": win["fx_clap_cos"],
                     "vanilla_clap_cos": win["vanilla_clap_cos"],
                     "ensemble_score": win["ensemble_score"],
                     "seed_ensemble_score": scored["best_seed"]["ensemble_score"],
+                    "min_avoid_distance": win["min_avoid_distance"],
+                    "deep_polished": deep_polished,
+                    "explore": exp_val,
                 },
                 "preview_latency_ms": preview_ms,
                 "latency_ms": total_ms,
@@ -387,18 +535,6 @@ class LocalEngine:
 
         if event_cb is not None:
             event_cb({"type": "stage", "stage": "optimizing"})
-
-        def _prog(step: int, total: int, best_cos: float) -> None:
-            if event_cb is not None:
-                event_cb(
-                    {
-                        "type": "progress",
-                        "step": step,
-                        "total_steps": total,
-                        "fraction": float(step) / float(max(1, total)),
-                        "score": best_cos,
-                    }
-                )
 
         anchor_w = 0.22 if mode == "refine" else 0.10
         opt_chains = optimize_chains_batched(
@@ -412,6 +548,9 @@ class LocalEngine:
             anchor_weight=anchor_w,
             dry_fx_emb=dry_feats["dry_fx_emb"],
             fast=True,
+            ensemble_loss=True,
+            explore=exp_val,
+            avoid_chains=avoid_list,
             progress_cb=_prog,
             cancel_check=cancel_check,
         )
@@ -429,6 +568,8 @@ class LocalEngine:
             text_emb=text_emb,
             candidates=candidates,
             sr=sr,
+            explore=exp_val,
+            avoid_chains=avoid_list,
             dry_fx_emb=dry_feats["dry_fx_emb"],
             dry_mel=dry_feats["dry_mel"],
             dry_corr=dry_feats["dry_corr"],
@@ -457,6 +598,8 @@ class LocalEngine:
                 "vanilla_clap_cos": win["vanilla_clap_cos"],
                 "ensemble_score": win["ensemble_score"],
                 "seed_ensemble_score": scored["best_seed"]["ensemble_score"],
+                "min_avoid_distance": win["min_avoid_distance"],
+                "explore": exp_val,
             },
             "preview_latency_ms": preview_ms,
             "latency_ms": total_ms,

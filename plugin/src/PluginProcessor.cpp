@@ -549,6 +549,8 @@ void SemantiFXAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.setProperty ("server_url", juce::String (serverUrlCopy), nullptr);
     root.setProperty ("upload_consent", consentCopy, nullptr);
     root.setProperty ("fallback_to_local", fallbackCopy, nullptr);
+    root.setProperty ("explore", getExplore(), nullptr);
+    root.setProperty ("deep_polish", getDeepPolish(), nullptr);
 
     juce::ValueTree historyTree ("History");
     for (const auto& entry : histCopy)
@@ -596,6 +598,8 @@ void SemantiFXAudioProcessor::setStateInformation (const void* data, int sizeInB
     const auto srvUrl = root.getProperty ("server_url", "http://127.0.0.1:8420").toString().toStdString();
     const bool consent = static_cast<bool> (root.getProperty ("upload_consent", false));
     const bool fallback = static_cast<bool> (root.getProperty ("fallback_to_local", true));
+    setExplore (static_cast<float> (root.getProperty ("explore", 0.0f)));
+    setDeepPolish (static_cast<bool> (root.getProperty ("deep_polish", true)));
 
     std::vector<engine::HistoryEntry> restoredHistory;
     const auto historyTree = root.getChildWithName ("History");
@@ -1301,6 +1305,7 @@ engine::HealthInfo SemantiFXAudioProcessor::getLastHealthInfo() const
 std::shared_ptr<const CaptureSnapshot> SemantiFXAudioProcessor::pinCurrentCapture()
 {
     auto snap = captureBuffer.pin();
+    captureSourceEpoch.fetch_add (1, std::memory_order_acq_rel);
     notifyUiChanged();
     return snap;
 }
@@ -1308,18 +1313,21 @@ std::shared_ptr<const CaptureSnapshot> SemantiFXAudioProcessor::pinCurrentCaptur
 void SemantiFXAudioProcessor::pinSnapshot (std::shared_ptr<const CaptureSnapshot> snap)
 {
     captureBuffer.pin (std::move (snap));
+    captureSourceEpoch.fetch_add (1, std::memory_order_acq_rel);
     notifyUiChanged();
 }
 
 void SemantiFXAudioProcessor::unpinCapture()
 {
     captureBuffer.unpin();
+    captureSourceEpoch.fetch_add (1, std::memory_order_acq_rel);
     notifyUiChanged();
 }
 
 void SemantiFXAudioProcessor::clearCapture()
 {
     captureBuffer.clear();
+    captureSourceEpoch.fetch_add (1, std::memory_order_acq_rel);
     notifyUiChanged();
 }
 
@@ -1396,17 +1404,41 @@ void SemantiFXAudioProcessor::checkEngineHealth()
     });
 }
 
-bool SemantiFXAudioProcessor::requestShape (const std::string& prompt)
+void SemantiFXAudioProcessor::setExplore (float amount)
 {
-    return launchAnalysisRequest (prompt, "shape");
+    const float clamped = std::isfinite (amount) ? std::clamp (amount, 0.0f, 1.0f) : 0.0f;
+    if (std::abs (exploreAmount.exchange (clamped, std::memory_order_relaxed) - clamped) > 1.0e-6f)
+        notifyUiChanged();
+}
+
+void SemantiFXAudioProcessor::setDeepPolish (bool enabled)
+{
+    if (deepPolishEnabled.exchange (enabled, std::memory_order_relaxed) != enabled)
+        notifyUiChanged();
+}
+
+bool SemantiFXAudioProcessor::requestShape (const std::string& prompt, std::vector<engine::ChainState> avoidChains)
+{
+    engine::AnalyzeRequest options;
+    options.explore = getExplore();
+    options.deepPolish = getDeepPolish();
+    if (avoidChains.size() > engine::AnalyzeRequest::kMaxAvoidChains)
+        avoidChains.erase (avoidChains.begin(),
+                           avoidChains.end() - static_cast<std::ptrdiff_t> (engine::AnalyzeRequest::kMaxAvoidChains));
+    options.avoidChains = std::move (avoidChains);
+    return launchAnalysisRequest (prompt, "shape", std::move (options));
 }
 
 bool SemantiFXAudioProcessor::requestRefine (const std::string& prompt)
 {
-    return launchAnalysisRequest (prompt, "refine");
+    engine::AnalyzeRequest options;
+    options.explore = getExplore();
+    options.deepPolish = getDeepPolish();
+    return launchAnalysisRequest (prompt, "refine", std::move (options));
 }
 
-bool SemantiFXAudioProcessor::launchAnalysisRequest (const std::string& prompt, const std::string& mode)
+bool SemantiFXAudioProcessor::launchAnalysisRequest (const std::string& prompt, const std::string& mode,
+                                                     engine::AnalyzeRequest options)
 {
     if (prompt.empty())
         return false;
@@ -1476,19 +1508,20 @@ bool SemantiFXAudioProcessor::launchAnalysisRequest (const std::string& prompt, 
         engineClient.ensureLocalWorkerRunning (targetUrl);
 
     notifyUiChanged();
-    dispatchToEndpoint (req, wavB64, static_cast<int> (std::llround (snap->sampleRate)), 2, targetUrl, allowFallback);
+    dispatchToEndpoint (req, options, wavB64, static_cast<int> (std::llround (snap->sampleRate)), 2, targetUrl, allowFallback);
     return true;
 }
 
 void SemantiFXAudioProcessor::dispatchToEndpoint (const engine::ActiveRequest& req,
+                                                  const engine::AnalyzeRequest& options,
                                                   const std::string& audioB64,
                                                   int sampleRate,
                                                   int channels,
                                                   const std::string& targetUrl,
                                                   bool allowFallbackRetry)
 {
-    const std::string reqJson = engine::EditorModel::buildAnalyzeRequestJson (
-        req, audioB64, sampleRate, channels, true, 0);
+    const std::string reqJson = engine::EngineClient::appendAnalyzeOptions (
+        engine::EditorModel::buildAnalyzeRequestJson (req, audioB64, sampleRate, channels, true, 0), options);
     auto alive = aliveFlag;
     auto baseChainCopy = req.baseChain;
 
@@ -1574,7 +1607,7 @@ void SemantiFXAudioProcessor::dispatchToEndpoint (const engine::ActiveRequest& r
         }
     };
 
-    cbs.onError = [this, alive, req, audioB64, sampleRate, channels, allowFallbackRetry] (
+    cbs.onError = [this, alive, req, options, audioB64, sampleRate, channels, allowFallbackRetry] (
                       std::uint64_t attemptId, const std::string& reqId, const std::string& err)
     {
         if (! alive->load (std::memory_order_acquire))
@@ -1598,7 +1631,7 @@ void SemantiFXAudioProcessor::dispatchToEndpoint (const engine::ActiveRequest& r
             {
                 engineClient.ensureLocalWorkerRunning (localTarget);
                 notifyUiChanged();
-                dispatchToEndpoint (req, audioB64, sampleRate, channels, localTarget, false);
+                dispatchToEndpoint (req, options, audioB64, sampleRate, channels, localTarget, false);
                 return;
             }
         }

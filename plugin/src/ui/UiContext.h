@@ -29,6 +29,9 @@ struct UiState
     std::string serverUrl;
     bool uploadConsent { false };
     bool fallbackToLocal { true };
+    float explore { 0.0f };
+    bool deepPolish { true };
+    std::uint64_t captureEpoch { 0 };
     bool abDry { false };
     bool limiterEnabled { true };
     float limiterCeilingDb { -1.0f };
@@ -111,7 +114,16 @@ public:
     void setParamDiscrete (int slotIndex, int paramIndex, float value);
     void selectSlot (int slotIndex);
 
+    static constexpr int kExploreLevels = 3;
+    static float exploreValueFor (int index) noexcept;
+    int exploreIndex() const noexcept;
+    void setExploreIndex (int index);
+    void setDeepPolish (bool enabled);
+    bool varyReady() const;
+    const std::vector<engine::ChainState>& getAvoidChains() const noexcept { return avoidChains; }
+
     void submitPrompt();
+    void rememberTakeForTesting();
     void acceptPreview();
     void cancelPreviewOrRequest();
     bool canSubmit (juce::String* reason = nullptr) const;
@@ -124,9 +136,9 @@ public:
     int historyCursor { -1 };
     juce::String lastAppliedPrompt;
     juce::String lastAppliedNote;
-    std::array<int, 14> eqSelectedBand {};
-    std::array<int, 14> focusParam {};
-    std::array<bool, 14> delaySync {};
+    std::array<int, slots::kSlotCount> eqSelectedBand {};
+    std::array<int, slots::kSlotCount> focusParam {};
+    std::array<bool, slots::kSlotCount> delaySync {};
     SpectrumMode spectrumMode { SpectrumMode::prePost };
     bool reducedMotion { false };
     float uiScale { 1.0f };
@@ -139,7 +151,21 @@ public:
     std::function<void()> onOpenAudioSettings;
 
 private:
+    struct Take
+    {
+        juce::String prompt;
+        std::uint64_t captureEpoch { 0 };
+        int explore { 0 };
+        bool valid { false };
+    };
+
     void notifyListeners();
+    bool takeMatches (const Take& take) const;
+    void syncTake();
+    void rememberTake();
+
+    Take lastTake;
+    std::vector<engine::ChainState> avoidChains;
 
     UiState current;
     std::vector<Listener*> listeners;

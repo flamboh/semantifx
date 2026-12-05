@@ -3,6 +3,7 @@ import json
 import math
 import os
 import random
+import shutil
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -20,14 +21,24 @@ from .clap_frontend import (
     audio_stats_to_vector,
     extract_audio_stats,
 )
-from .param_codec import MAX_PRIOR_SLOTS, PARAM_DIM, encode_chain
+from .param_codec import (
+    INSTANCE_PARAM_DIM,
+    MAX_PRIOR_SLOTS,
+    NUM_EFFECT_TYPES,
+    PARAM_DIM,
+    encode_chain,
+)
 from .taxonomy import (
     ALL_CONCEPTS,
     CONCEPT_PHRASES,
-    HELD_OUT_OOD_CONCEPTS,
+    CREATIVE_CONCEPT_NAMES,
+    HELD_OUT_CREATIVE_OOD_CONCEPTS,
+    HELD_OUT_STUDIO_OOD_CONCEPTS,
     build_hard_negative_chain,
     jitter_chain,
     sample_compound_concept,
+    sample_creative_compound_concept,
+    sample_creative_single_concept,
     sample_single_concept,
     socialfx_clean_prompt,
     socialfx_row_to_chain,
@@ -209,15 +220,15 @@ def build_split_plans(
             )
 
         if n_ood > 0:
-            ood_names = list(HELD_OUT_OOD_CONCEPTS.keys())
+            ood_names = list(HELD_OUT_STUDIO_OOD_CONCEPTS.keys())
             for i in range(n_ood):
                 ood_name = ood_names[i % len(ood_names)]
-                spec = HELD_OUT_OOD_CONCEPTS[ood_name]
+                spec = HELD_OUT_STUDIO_OOD_CONCEPTS[ood_name]
                 prompt = rng.choice(spec["prompts"])
                 chain = jitter_chain(spec["chain"], rng, amount_range=(0.82, 1.0), jitter_scale=0.07)
                 neg_chain = build_hard_negative_chain(chain, rng)
                 alt_ood = rng.choice([x for x in ood_names if x != ood_name])
-                neg_prompt = rng.choice(HELD_OUT_OOD_CONCEPTS[alt_ood]["prompts"])
+                neg_prompt = rng.choice(HELD_OUT_STUDIO_OOD_CONCEPTS[alt_ood]["prompts"])
                 clip_idx = rng.choice(clip_pool)
                 items.append(
                     {
@@ -227,6 +238,99 @@ def build_split_plans(
                         "pos_chain": chain,
                         "neg_chain": neg_chain,
                         "source_type": "ood",
+                        "concept_id": ood_name,
+                        "loudness_neg": False,
+                    }
+                )
+
+        rng.shuffle(items)
+        plans[split] = items
+    return plans
+
+
+def build_creative_extension_plans(
+    clips_cache: Mapping[str, Any],
+    seed: int = 20261205,
+    train_total: int = 18000,
+    val_total: int = 1800,
+    test_total: int = 1800,
+) -> Dict[str, List[Dict[str, Any]]]:
+    rng = random.Random(seed)
+    split_indices = clips_cache["split_indices"]
+    plans: Dict[str, List[Dict[str, Any]]] = {"train": [], "val": [], "test": []}
+
+    split_quotas = {
+        "train": (int(round(train_total * 0.48)), train_total - int(round(train_total * 0.48)), 0),
+        "val": (int(round(val_total * 0.48)), val_total - int(round(val_total * 0.48)), 0),
+        "test": (720, 720, max(0, test_total - 1440)),
+    }
+
+    all_concept_keys = list(ALL_CONCEPTS.keys())
+    for split in ("train", "val", "test"):
+        n_single, n_comp, n_ood = split_quotas[split]
+        clip_pool = split_indices[split]
+        items: List[Dict[str, Any]] = []
+
+        for _ in range(n_single):
+            concept_name, prompt, chain = sample_creative_single_concept(split, rng)
+            neg_chain = build_hard_negative_chain(chain, rng)
+            alt_pool = [c for c in CREATIVE_CONCEPT_NAMES if c != concept_name]
+            alt_concept = rng.choice(alt_pool if rng.random() < 0.7 else all_concept_keys)
+            neg_prompt = rng.choice(CONCEPT_PHRASES[alt_concept])
+            clip_idx = rng.choice(clip_pool)
+            use_loud_neg = rng.random() < 0.16
+            items.append(
+                {
+                    "clip_idx": clip_idx,
+                    "prompt": prompt,
+                    "neg_prompt": neg_prompt,
+                    "pos_chain": chain,
+                    "neg_chain": [] if use_loud_neg else neg_chain,
+                    "source_type": "creative_single",
+                    "concept_id": concept_name,
+                    "loudness_neg": use_loud_neg,
+                }
+            )
+
+        for _ in range(n_comp):
+            concept_name, prompt, chain = sample_creative_compound_concept(split, rng)
+            neg_chain = build_hard_negative_chain(chain, rng)
+            alt_concept = rng.choice(CREATIVE_CONCEPT_NAMES if rng.random() < 0.6 else all_concept_keys)
+            neg_prompt = rng.choice(CONCEPT_PHRASES[alt_concept])
+            clip_idx = rng.choice(clip_pool)
+            use_loud_neg = rng.random() < 0.14
+            items.append(
+                {
+                    "clip_idx": clip_idx,
+                    "prompt": prompt,
+                    "neg_prompt": neg_prompt,
+                    "pos_chain": chain,
+                    "neg_chain": [] if use_loud_neg else neg_chain,
+                    "source_type": "creative_compound",
+                    "concept_id": concept_name,
+                    "loudness_neg": use_loud_neg,
+                }
+            )
+
+        if n_ood > 0:
+            ood_names = list(HELD_OUT_CREATIVE_OOD_CONCEPTS.keys())
+            for i in range(n_ood):
+                ood_name = ood_names[i % len(ood_names)]
+                spec = HELD_OUT_CREATIVE_OOD_CONCEPTS[ood_name]
+                prompt = rng.choice(spec["prompts"])
+                chain = jitter_chain(spec["chain"], rng, amount_range=(0.82, 1.0), jitter_scale=0.07)
+                neg_chain = build_hard_negative_chain(chain, rng)
+                alt_ood = rng.choice([x for x in ood_names if x != ood_name])
+                neg_prompt = rng.choice(HELD_OUT_CREATIVE_OOD_CONCEPTS[alt_ood]["prompts"])
+                clip_idx = rng.choice(clip_pool)
+                items.append(
+                    {
+                        "clip_idx": clip_idx,
+                        "prompt": prompt,
+                        "neg_prompt": neg_prompt,
+                        "pos_chain": chain,
+                        "neg_chain": neg_chain,
+                        "source_type": "creative_ood",
                         "concept_id": ood_name,
                         "loudness_neg": False,
                     }
@@ -253,6 +357,78 @@ def encode_unique_texts(
     return mapping
 
 
+def upgrade_legacy_shards(base_dataset_dir: Path, output_dir: Path) -> Dict[str, int]:
+    plan_path = base_dataset_dir / "dataset_plan.json"
+    with open(plan_path, "r") as f:
+        base_plans = json.load(f)
+
+    next_shard_idx: Dict[str, int] = {}
+    for split in ("train", "val", "test"):
+        old_shards = sorted(base_dataset_dir.glob("%s_shard_*.pt" % split))
+        split_plan = base_plans[split]
+        cursor = 0
+        for s_idx, sp_path in enumerate(old_shards):
+            sh = torch.load(sp_path, map_location="cpu", weights_only=False)
+            n = int(sh["clip_idx"].shape[0])
+            plan_slice = split_plan[cursor : cursor + n]
+            cursor += n
+
+            seq_tokens = torch.empty((n, MAX_PRIOR_SLOTS + 1), dtype=torch.long)
+            seq_lens = torch.empty((n,), dtype=torch.long)
+            effect_multihot = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
+            effect_counts = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
+            order_positions = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
+            param_vecs = torch.empty((n, PARAM_DIM), dtype=torch.float32)
+            active_masks = torch.empty((n, PARAM_DIM), dtype=torch.float32)
+            loss_masks = torch.empty((n, PARAM_DIM), dtype=torch.float32)
+            inst_param_vecs = torch.empty((n, INSTANCE_PARAM_DIM), dtype=torch.float32)
+            inst_active_masks = torch.empty((n, INSTANCE_PARAM_DIM), dtype=torch.float32)
+            inst_loss_masks = torch.empty((n, INSTANCE_PARAM_DIM), dtype=torch.float32)
+
+            for i, p_item in enumerate(plan_slice):
+                enc = encode_chain(p_item["pos_chain"])
+                seq_tokens[i] = enc["seq_tokens"]
+                seq_lens[i] = enc["seq_len"]
+                effect_multihot[i] = enc["effect_multihot"]
+                effect_counts[i] = enc["effect_counts"]
+                order_positions[i] = enc["order_positions"]
+                param_vecs[i] = enc["param_vec"]
+                active_masks[i] = enc["active_mask"]
+                loss_masks[i] = enc["loss_mask"]
+                inst_param_vecs[i] = enc["instance_param_vec"]
+                inst_active_masks[i] = enc["instance_active_mask"]
+                inst_loss_masks[i] = enc["instance_loss_mask"]
+
+            upgraded = {
+                "split": split,
+                "shard_idx": s_idx,
+                "clip_idx": sh["clip_idx"],
+                "wet_mels": sh["wet_mels"],
+                "neg_mels": sh["neg_mels"],
+                "text_embs": sh["text_embs"],
+                "neg_text_embs": sh["neg_text_embs"],
+                "has_neg_text": sh["has_neg_text"],
+                "seq_tokens": seq_tokens,
+                "seq_lens": seq_lens,
+                "effect_multihot": effect_multihot,
+                "effect_counts": effect_counts,
+                "order_positions": order_positions,
+                "param_vecs": param_vecs,
+                "active_masks": active_masks,
+                "loss_masks": loss_masks,
+                "instance_param_vecs": inst_param_vecs,
+                "instance_active_masks": inst_active_masks,
+                "instance_loss_masks": inst_loss_masks,
+                "source_types": sh["source_types"],
+                "concept_ids": sh["concept_ids"],
+                "prompts": sh["prompts"],
+            }
+            out_shard = output_dir / ("%s_shard_%02d.pt" % (split, s_idx))
+            torch.save(upgraded, out_shard)
+        next_shard_idx[split] = len(old_shards)
+    return next_shard_idx
+
+
 def render_shard(
     split: str,
     shard_idx: int,
@@ -263,6 +439,7 @@ def render_shard(
     device: torch.device,
     out_path: Path,
     seed: int,
+    fast_dsp: bool = True,
 ) -> None:
     rng = random.Random(seed + shard_idx * 997)
     n = len(items)
@@ -274,10 +451,15 @@ def render_shard(
     has_neg_text = torch.zeros((n,), dtype=torch.bool)
     seq_tokens = torch.empty((n, MAX_PRIOR_SLOTS + 1), dtype=torch.long)
     seq_lens = torch.empty((n,), dtype=torch.long)
-    effect_multihot = torch.empty((n, 7), dtype=torch.float32)
+    effect_multihot = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
+    effect_counts = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
+    order_positions = torch.empty((n, NUM_EFFECT_TYPES), dtype=torch.float32)
     param_vecs = torch.empty((n, PARAM_DIM), dtype=torch.float32)
     active_masks = torch.empty((n, PARAM_DIM), dtype=torch.float32)
     loss_masks = torch.empty((n, PARAM_DIM), dtype=torch.float32)
+    inst_param_vecs = torch.empty((n, INSTANCE_PARAM_DIM), dtype=torch.float32)
+    inst_active_masks = torch.empty((n, INSTANCE_PARAM_DIM), dtype=torch.float32)
+    inst_loss_masks = torch.empty((n, INSTANCE_PARAM_DIM), dtype=torch.float32)
     source_types: List[str] = []
     concept_ids: List[str] = []
     prompts: List[str] = []
@@ -320,7 +502,7 @@ def render_shard(
             neg_chain = item["neg_chain"]
 
             if pos_chain:
-                wet = render_chain(dry, CLAP_SAMPLE_RATE, pos_chain)
+                wet = render_chain(dry, CLAP_SAMPLE_RATE, pos_chain, fast=fast_dsp)
                 wet = torch.clamp(torch.nan_to_num(wet, nan=0.0, posinf=1.0, neginf=-1.0), -1.5, 1.5)
             else:
                 wet = dry
@@ -329,7 +511,7 @@ def render_shard(
                 db_shift = rng.choice([-7.0, -5.0, 5.0, 7.0])
                 neg_wet = torch.clamp(dry * (10.0 ** (db_shift / 20.0)), -1.5, 1.5)
             elif neg_chain:
-                neg_raw = render_chain(dry, CLAP_SAMPLE_RATE, neg_chain)
+                neg_raw = render_chain(dry, CLAP_SAMPLE_RATE, neg_chain, fast=fast_dsp)
                 neg_raw = torch.clamp(torch.nan_to_num(neg_raw, nan=0.0, posinf=1.0, neginf=-1.0), -1.5, 1.5)
                 neg_wet = match_rms_stereo(neg_raw, wet)
             else:
@@ -352,9 +534,14 @@ def render_shard(
             seq_tokens[i] = enc["seq_tokens"]
             seq_lens[i] = enc["seq_len"]
             effect_multihot[i] = enc["effect_multihot"]
+            effect_counts[i] = enc["effect_counts"]
+            order_positions[i] = enc["order_positions"]
             param_vecs[i] = enc["param_vec"]
             active_masks[i] = enc["active_mask"]
             loss_masks[i] = enc["loss_mask"]
+            inst_param_vecs[i] = enc["instance_param_vec"]
+            inst_active_masks[i] = enc["instance_active_mask"]
+            inst_loss_masks[i] = enc["instance_loss_mask"]
             source_types.append(str(item["source_type"]))
             concept_ids.append(str(item["concept_id"]))
             prompts.append(str(item["prompt"]))
@@ -374,9 +561,14 @@ def render_shard(
             "seq_tokens": seq_tokens,
             "seq_lens": seq_lens,
             "effect_multihot": effect_multihot,
+            "effect_counts": effect_counts,
+            "order_positions": order_positions,
             "param_vecs": param_vecs,
             "active_masks": active_masks,
             "loss_masks": loss_masks,
+            "instance_param_vecs": inst_param_vecs,
+            "instance_active_masks": inst_active_masks,
+            "instance_loss_masks": inst_loss_masks,
             "source_types": source_types,
             "concept_ids": concept_ids,
             "prompts": prompts,
@@ -387,28 +579,130 @@ def render_shard(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", type=str, default="full", choices=("full", "creative_extend"))
+    parser.add_argument("--base-dataset-dir", type=str, default="/home/obo/data/semantifx_v2/dataset")
     parser.add_argument("--corpus-manifest", type=str, default="/home/obo/data/semantifx_v2/corpus_manifest.json")
     parser.add_argument("--socialfx", type=str, default="/home/obo/data/semantifx_v2/socialfx_cache.json")
-    parser.add_argument("--output-dir", type=str, default="/home/obo/data/semantifx_v2/dataset")
+    parser.add_argument("--output-dir", type=str, default="/home/obo/data/semantifx_v2/dataset_v23")
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--shard-size", type=int, default=2000)
     parser.add_argument("--train-total", type=int, default=24000)
     parser.add_argument("--val-total", type=int, default=2400)
     parser.add_argument("--test-total", type=int, default=2400)
-    parser.add_argument("--seed", type=int, default=20261204)
+    parser.add_argument("--creative-train-total", type=int, default=18000)
+    parser.add_argument("--creative-val-total", type=int, default=1800)
+    parser.add_argument("--creative-test-total", type=int, default=1800)
+    parser.add_argument("--seed", type=int, default=20261205)
     parser.add_argument("--worker-id", type=int, default=0)
     parser.add_argument("--num-workers", type=int, default=1)
     parser.add_argument("--phase", type=str, default="all", choices=("all", "prep", "render"))
+    parser.add_argument("--exact-dsp", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     clips_cache_path = out_dir / "clips_cache.pt"
+    t0 = time.time()
+
+    if args.mode == "creative_extend":
+        base_dir = Path(args.base_dataset_dir)
+        plan_path = out_dir / "creative_plan.json"
+        meta_path = out_dir / "creative_meta.json"
+        text_cache_path = out_dir / "creative_text_embs_cache.pt"
+
+        if args.phase in ("all", "prep"):
+            if not clips_cache_path.exists():
+                shutil.copy2(base_dir / "clips_cache.pt", clips_cache_path)
+            print("Upgrading existing studio shards from %s ..." % base_dir, flush=True)
+            next_offsets = upgrade_legacy_shards(base_dir, out_dir)
+            print("Upgraded studio shards; next shard offsets=%r" % (next_offsets,), flush=True)
+
+            clips_cache = torch.load(clips_cache_path, map_location="cpu", weights_only=False)
+            plans = build_creative_extension_plans(
+                clips_cache=clips_cache,
+                seed=args.seed,
+                train_total=args.creative_train_total,
+                val_total=args.creative_val_total,
+                test_total=args.creative_test_total,
+            )
+            with open(plan_path, "w") as f:
+                json.dump(plans, f)
+            with open(meta_path, "w") as f:
+                json.dump({"next_offsets": next_offsets}, f, indent=2)
+
+            all_texts: List[str] = []
+            for sp in ("train", "val", "test"):
+                for it in plans[sp]:
+                    all_texts.append(it["prompt"])
+                    if it.get("neg_prompt"):
+                        all_texts.append(it["neg_prompt"])
+            print("Encoding %d unique creative text prompts on %s ..." % (len(set(all_texts)), args.device), flush=True)
+            clap = DifferentiableClapModel.from_pretrained(
+                device=torch.device(args.device),
+                local_files_only=True,
+                freeze=True,
+                high_precision=False,
+            )
+            text_map = encode_unique_texts(all_texts, clap)
+            torch.save(text_map, text_cache_path)
+            del clap
+            torch.cuda.empty_cache()
+            print("Creative prep complete in %.1fs" % (time.time() - t0), flush=True)
+            if args.phase == "prep":
+                return
+
+        clips_cache = torch.load(clips_cache_path, map_location="cpu", weights_only=False)
+        with open(plan_path, "r") as f:
+            plans = json.load(f)
+        with open(meta_path, "r") as f:
+            next_offsets = json.load(f)["next_offsets"]
+        text_emb_map = torch.load(text_cache_path, map_location="cpu", weights_only=False)
+
+        dev = torch.device(args.device)
+        frontend = DifferentiableClapFrontend(high_precision=False).to(dev)
+        clip_wavs_cpu: Dict[int, torch.Tensor] = {}
+        for idx, c in enumerate(clips_cache["clips"]):
+            clip_wavs_cpu[idx] = load_stereo_wav(c["path"])
+
+        jobs: List[Tuple[str, int, List[Dict[str, Any]]]] = []
+        for sp in ("train", "val", "test"):
+            sp_items = plans[sp]
+            base_off = int(next_offsets[sp])
+            for local_s_idx, start in enumerate(range(0, len(sp_items), args.shard_size)):
+                jobs.append((sp, base_off + local_s_idx, sp_items[start : start + args.shard_size]))
+
+        my_jobs = [job for j_i, job in enumerate(jobs) if j_i % args.num_workers == args.worker_id]
+        print(
+            "Creative worker %d/%d on %s rendering %d/%d shards ..."
+            % (args.worker_id, args.num_workers, args.device, len(my_jobs), len(jobs)),
+            flush=True,
+        )
+        for sp, s_idx, shard_items in my_jobs:
+            t_s = time.time()
+            out_path = out_dir / ("%s_shard_%02d.pt" % (sp, s_idx))
+            render_shard(
+                split=sp,
+                shard_idx=s_idx,
+                items=shard_items,
+                clip_wavs_cpu=clip_wavs_cpu,
+                text_emb_map=text_emb_map,
+                frontend=frontend,
+                device=dev,
+                out_path=out_path,
+                seed=args.seed,
+                fast_dsp=not args.exact_dsp,
+            )
+            print(
+                "[worker %d] saved %s (%d items) in %.1fs"
+                % (args.worker_id, out_path.name, len(shard_items), time.time() - t_s),
+                flush=True,
+            )
+        return
+
     plan_path = out_dir / "dataset_plan.json"
     text_cache_path = out_dir / "text_embs_cache.pt"
     eval_manifest_path = out_dir / "test_eval_manifest.json"
 
-    t0 = time.time()
     if args.phase in ("all", "prep"):
         if not clips_cache_path.exists():
             print("Building clips_cache.pt ...", flush=True)
@@ -444,7 +738,7 @@ def main() -> None:
         with open(eval_manifest_path, "w") as f:
             json.dump(eval_items, f)
 
-        all_texts: List[str] = []
+        all_texts = []
         for sp in ("train", "val", "test"):
             for it in plans[sp]:
                 all_texts.append(it["prompt"])
@@ -472,11 +766,11 @@ def main() -> None:
 
     dev = torch.device(args.device)
     frontend = DifferentiableClapFrontend(high_precision=False).to(dev)
-    clip_wavs_cpu: Dict[int, torch.Tensor] = {}
+    clip_wavs_cpu = {}
     for idx, c in enumerate(clips_cache["clips"]):
         clip_wavs_cpu[idx] = load_stereo_wav(c["path"])
 
-    jobs: List[Tuple[str, int, List[Dict[str, Any]]]] = []
+    jobs = []
     for sp in ("train", "val", "test"):
         sp_items = plans[sp]
         for s_idx, start in enumerate(range(0, len(sp_items), args.shard_size)):
@@ -501,6 +795,7 @@ def main() -> None:
             device=dev,
             out_path=out_path,
             seed=args.seed,
+            fast_dsp=not args.exact_dsp,
         )
         print(
             "[worker %d] saved %s (%d items) in %.1fs"

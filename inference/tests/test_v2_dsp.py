@@ -9,6 +9,8 @@ from semantifx_inference._generated_effects import (
     EFFECTS,
     HALFBAND_FIR_31,
     HALFBAND_GROUP_DELAY_1X,
+    HILBERT_A_SQ,
+    HILBERT_B_SQ,
     MAX_CHAIN_SLOTS,
     XORSHIFT32_SEEDS,
 )
@@ -17,14 +19,18 @@ from semantifx_inference.dsp import (
     RENDERERS,
     DifferentiableChain,
     apply_amount_morph,
+    bitcrusher,
     compressor,
     delay,
     eq,
     filter as sculpting_filter,
     modulation,
     render_chain,
+    resonator,
     reverb,
     saturation,
+    shifter,
+    tremolo,
 )
 from semantifx_inference.dsp.common import xorshift32_uniform
 from semantifx_inference.recipes import REFERENCE_RECIPES, get_recipe, list_recipes
@@ -406,6 +412,167 @@ def _ref_delay(x: np.ndarray, sr: float, params: dict) -> np.ndarray:
     return out
 
 
+def _ref_bitcrusher(x: np.ndarray, sr: float, params: dict) -> np.ndarray:
+    x64 = x.astype(np.float64)
+    length = x64.shape[1]
+    bit_depth = min(max(params["bit_depth"], 2.0), 16.0)
+    downsample = float(np.float32(min(max(params["downsample"], 1.0), 40.0)))
+    jitter = float(np.float32(min(max(params["jitter"], 0.0), 1.0)))
+    tone_hz = min(max(params["tone_hz"], 800.0), min(18000.0, 0.46 * sr))
+    mix = min(max(params["mix"], 0.0), 1.0)
+
+    levels = 2.0 ** (bit_depth - 1.0)
+    two_pi_l = 2.0 * math.pi * levels
+    t_fade = min(max((bit_depth - 14.5) / 1.5, 0.0), 1.0)
+    fade = 1.0 - t_fade * t_fade * (3.0 - 2.0 * t_fade)
+    a_tone = math.exp(-2.0 * math.pi * tone_hz / sr)
+    jitter_freqs = (13.37, 17.91)
+
+    out = np.zeros((2, length), dtype=np.float64)
+    for ch in range(2):
+        sh_phase = 0.0
+        prev_tick = 0
+        held = float(x64[ch, 0]) if length > 0 else 0.0
+        lp = 0.0
+        for n in range(length):
+            if n > 0:
+                u = (n * (jitter_freqs[ch] / sr)) % 1.0
+                tri = 1.0 - 4.0 * abs(u - 0.5)
+                inc = 1.0 / (downsample * (1.0 + 0.45 * jitter * tri))
+                sh_phase += inc
+                tick = int(math.floor(sh_phase + 1e-9))
+                if tick > prev_tick:
+                    prev_tick = tick
+                    held = float(x64[ch, n])
+            q = min(max(held, -1.5), 1.5)
+            yq = q - (math.sin(two_pi_l * q) / two_pi_l) * fade
+            lp = (1.0 - a_tone) * yq + a_tone * lp
+            out[ch, n] = (1.0 - mix) * x64[ch, n] + mix * lp
+    return out
+
+
+def _ref_tremolo(x: np.ndarray, sr: float, params: dict) -> np.ndarray:
+    x64 = x.astype(np.float64)
+    length = x64.shape[1]
+    rate_hz = min(max(params["rate_hz"], 0.25), 18.0)
+    depth = min(max(params["depth"], 0.0), 1.0)
+    shape = min(max(params["shape"], 0.0), 1.0)
+    stereo_phase = min(max(params["stereo_phase"], 0.0), 180.0)
+    symmetry = min(max(params["symmetry"], 0.15), 0.85)
+
+    k = 14.0 * shape * shape
+    inv_tk = 1.0 if k < 1e-6 else (1.0 / math.tanh(k))
+    d_phase = rate_hz / sr
+    st_off = stereo_phase / 360.0
+    one_m_sym = 1.0 - symmetry
+    out = np.zeros((2, length), dtype=np.float64)
+    phase = 0.0
+    for n in range(length):
+        for ch in range(2):
+            u = phase if ch == 0 else ((phase + st_off) % 1.0)
+            w = (one_m_sym * u) / (one_m_sym * u + symmetry * (1.0 - u))
+            b = math.sin(2.0 * math.pi * w)
+            lfo = b if k < 1e-6 else (math.tanh(k * b) * inv_tk)
+            g = 1.0 - depth * 0.5 * (1.0 - lfo)
+            out[ch, n] = x64[ch, n] * g
+        phase += d_phase
+        if phase >= 1.0:
+            phase -= math.floor(phase)
+    return out
+
+
+def _ref_resonator(x: np.ndarray, sr: float, params: dict) -> np.ndarray:
+    x64 = x.astype(np.float64)
+    max_f = 0.46 * sr
+    root_hz = min(max(params["root_hz"], 55.0), 880.0)
+    character = min(max(params["character"], 0.0), 1.0)
+    decay = min(max(params["decay"], 0.05), 0.96)
+    brightness = min(max(params["brightness"], 0.0), 1.0)
+    spread = min(max(params["stereo_spread"], 0.0), 1.0)
+    mix = min(max(params["mix"], 0.0), 1.0)
+
+    str_r = (1.0, 2.0, 3.0, 4.0)
+    fmt_r = (1.0, 2.35, 3.85, 5.10)
+    bll_r = (1.0, 2.756, 5.404, 8.933)
+    signs = (-1.0, 1.0, -1.0, 1.0)
+    w0c = min(max(1.0 - 2.0 * character, 0.0), 1.0)
+    w2c = min(max(2.0 * character - 1.0, 0.0), 1.0)
+    w1c = 1.0 - w0c - w2c
+    q_base = 2.5 * (12.8 ** decay)
+
+    raw_g = [10.0 ** (((brightness - 0.5) * 24.0 * (m / 3.0) - 3.0 * (m / 3.0)) / 20.0) for m in range(4)]
+    rms_g = math.sqrt(0.25 * sum(g * g for g in raw_g) + 1e-12)
+
+    wet = np.zeros_like(x64)
+    for m in range(4):
+        ratio = math.exp(w0c * math.log(str_r[m]) + w1c * math.log(fmt_r[m]) + w2c * math.log(bll_r[m]))
+        detune_semi = 0.35 * spread * (0.25 + 0.25 * m)
+        detune_mul = 2.0 ** ((signs[m] * detune_semi) / 12.0)
+        q_m = min(max(q_base / (1.0 + 0.12 * m), 1.0), 32.0)
+        mode_gain = 0.75 * raw_g[m] / rms_g
+        pan_delta = signs[m] * 0.45 * spread
+        for ch in range(2):
+            f_m = min(max(root_hz * ratio * (detune_mul if ch == 0 else (1.0 / detune_mul)), 20.0), max_f)
+            w0 = 2.0 * math.pi * f_m / sr
+            alpha = math.sin(w0) / (2.0 * q_m)
+            y_m = _ref_tdf2_biquad(x64[ch : ch + 1], alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * math.cos(w0), 1.0 - alpha)
+            w_ch = mode_gain * (1.0 + pan_delta if ch == 0 else 1.0 - pan_delta)
+            wet[ch] += w_ch * y_m[0]
+    return (1.0 - mix) * x64 + mix * wet
+
+
+def _ref_shifter(x: np.ndarray, sr: float, params: dict) -> np.ndarray:
+    x64 = x.astype(np.float64)
+    length = x64.shape[1]
+    shift_hz = min(max(params["shift_hz"], -500.0), 500.0)
+    stereo_offset = min(max(params["stereo_offset"], -40.0), 40.0)
+    feedback = min(max(params["feedback"], 0.0), 0.72)
+    tone_hz = min(max(params["tone_hz"], 1000.0), min(18000.0, 0.46 * sr))
+    mix = min(max(params["mix"], 0.0), 1.0)
+
+    d_samp = max(1, int(math.floor(0.045 * sr + 0.5)))
+    f_ch = (shift_hz - 0.5 * stereo_offset, shift_hz + 0.5 * stereo_offset)
+    a_tone = math.exp(-2.0 * math.pi * tone_hz / sr)
+    out = np.zeros((2, length), dtype=np.float64)
+
+    for ch in range(2):
+        aw1 = [0.0] * 4
+        aw2 = [0.0] * 4
+        bw1 = [0.0] * 4
+        bw2 = [0.0] * 4
+        a_del = 0.0
+        lp = 0.0
+        buf = np.zeros(d_samp, dtype=np.float64)
+        wp = 0
+        ph = 0.0
+        dphi = 2.0 * math.pi * f_ch[ch] / sr
+        for n in range(length):
+            u = 1.5 * math.tanh((float(x64[ch, n]) + feedback * buf[wp]) / 1.5)
+            va = u
+            for k in range(4):
+                c = HILBERT_A_SQ[k]
+                yo = c * va + aw1[k]
+                aw1[k] = aw2[k]
+                aw2[k] = -va + c * yo
+                va = yo
+            im = a_del
+            a_del = va
+            vb = u
+            for k in range(4):
+                c = HILBERT_B_SQ[k]
+                yo = c * vb + bw1[k]
+                bw1[k] = bw2[k]
+                bw2[k] = -vb + c * yo
+                vb = yo
+            s = vb * math.cos(ph) - im * math.sin(ph)
+            ph += dphi
+            lp = (1.0 - a_tone) * s + a_tone * lp
+            buf[wp] = lp
+            wp = (wp + 1) % d_samp
+            out[ch, n] = (1.0 - mix) * x64[ch, n] + mix * lp
+    return out
+
+
 def _band_energy_db(audio: np.ndarray, sr: float, f_lo: float, f_hi: float) -> float:
     mono = 0.5 * (audio[0] + audio[1])
     spec = np.abs(np.fft.rfft(mono)) ** 2
@@ -417,10 +584,27 @@ def _band_energy_db(audio: np.ndarray, sr: float, f_lo: float, f_hi: float) -> f
 
 class ProtocolConstantsTests(unittest.TestCase):
     def test_effect_count_and_parameter_count(self) -> None:
-        self.assertEqual(7, len(EFFECTS))
-        self.assertEqual(14, MAX_CHAIN_SLOTS)
+        self.assertEqual(11, len(EFFECTS))
+        self.assertEqual(22, MAX_CHAIN_SLOTS)
         total = sum(len(params) for _etype, _desc, params in EFFECTS)
-        self.assertEqual(54, total)
+        self.assertEqual(75, total)
+        self.assertEqual(4, len(HILBERT_A_SQ))
+        self.assertEqual(4, len(HILBERT_B_SQ))
+
+    def test_niemitalo_hilbert_phase_quadrature(self) -> None:
+        for sr in (44100.0, 48000.0):
+            freqs = np.geomspace(25.0, min(20000.0, 0.45 * sr), 2000)
+            z1 = np.exp(-1j * 2.0 * math.pi * freqs / sr)
+            z2 = z1 * z1
+            ha = z1.copy()
+            for c in HILBERT_A_SQ:
+                ha *= (c - z2) / (1.0 - c * z2)
+            hb = np.ones_like(z1)
+            for c in HILBERT_B_SQ:
+                hb *= (c - z2) / (1.0 - c * z2)
+            phase_diff = np.angle(ha / hb, deg=True)
+            err = np.max(np.abs(((phase_diff + 90.0 + 180.0) % 360.0) - 180.0))
+            self.assertLess(float(err), 0.75)
 
     def test_halfband_fir_specification(self) -> None:
         h = np.array(HALFBAND_FIR_31, dtype=np.float64)
@@ -437,8 +621,8 @@ class ProtocolConstantsTests(unittest.TestCase):
         self.assertLess(stopband_db, -65.0)
 
 
-class GradientHealthAll54ParamsTests(unittest.TestCase):
-    def test_all_54_parameters_have_accurate_nonzero_gradients(self) -> None:
+class GradientHealthAll75ParamsTests(unittest.TestCase):
+    def test_all_75_parameters_have_accurate_nonzero_gradients(self) -> None:
         sr = 48000.0
         audio = _make_test_signal(sr, duration_s=0.18, seed=11)
         active_configs = {
@@ -505,7 +689,38 @@ class GradientHealthAll54ParamsTests(unittest.TestCase):
                 "width": 0.75,
                 "mix": 0.45,
             },
+            "bitcrusher": {
+                "bit_depth": 6.5,
+                "downsample": 7.3,
+                "jitter": 0.35,
+                "tone_hz": 6400.0,
+                "mix": 0.8,
+            },
+            "tremolo": {
+                "rate_hz": 5.5,
+                "depth": 0.75,
+                "shape": 0.45,
+                "stereo_phase": 95.0,
+                "symmetry": 0.38,
+            },
+            "resonator": {
+                "root_hz": 210.0,
+                "character": 0.35,
+                "decay": 0.62,
+                "brightness": 0.58,
+                "stereo_spread": 0.48,
+                "mix": 0.7,
+            },
+            "shifter": {
+                "shift_hz": 68.0,
+                "stereo_offset": 11.0,
+                "feedback": 0.38,
+                "tone_hz": 7200.0,
+                "mix": 0.75,
+            },
         }
+
+        ste_params = {("bitcrusher", "downsample"), ("bitcrusher", "jitter")}
 
         checked = 0
         audio_f64 = audio.to(torch.float64)
@@ -523,7 +738,7 @@ class GradientHealthAll54ParamsTests(unittest.TestCase):
                 p_f32 = torch.tensor(float(base[pname]), dtype=torch.float32, requires_grad=True)
                 cp_f32 = dict(base)
                 cp_f32[pname] = p_f32
-                out_f32 = renderer(audio, sr, cp_f32)
+                out_f32 = renderer(audio, sr, cp_f32, fast=True)
                 ((out_f32 - target_f32) ** 2).mean().backward()
                 grad_f32 = float(p_f32.grad.item())
                 self.assertTrue(math.isfinite(grad_f32), "Non-finite f32 grad for %s.%s" % (effect_type, pname))
@@ -539,32 +754,74 @@ class GradientHealthAll54ParamsTests(unittest.TestCase):
                 self.assertTrue(math.isfinite(grad), "Non-finite grad for %s.%s" % (effect_type, pname))
                 self.assertGreater(abs(grad), 1e-11, "Zero grad for %s.%s" % (effect_type, pname))
 
-                eps = max(1e-5 * span, 1e-6)
-                if effect_type == "delay" and pname == "time_ms":
-                    eps = 1e-4
-                if effect_type == "reverb" and pname == "predelay_ms":
-                    eps = 1e-5
-                if effect_type == "reverb" and pname == "size":
-                    eps = 1e-6
-                p_plus = dict(base)
-                p_minus = dict(base)
-                p_plus[pname] = min(hi, float(base[pname]) + eps)
-                p_minus[pname] = max(lo, float(base[pname]) - eps)
-                actual_step = p_plus[pname] - p_minus[pname]
-                with torch.no_grad():
-                    loss_p = float(((renderer(audio_f64, sr, p_plus) - target_f64) ** 2).mean().item())
-                    loss_m = float(((renderer(audio_f64, sr, p_minus) - target_f64) ** 2).mean().item())
-                fd_grad = (loss_p - loss_m) / actual_step
-                rel_err = abs(grad - fd_grad) / max(abs(grad), abs(fd_grad), 1e-9)
-                self.assertLess(
-                    rel_err,
-                    0.05,
-                    "FD mismatch for %s.%s: autodiff=%g fd=%g rel=%g"
-                    % (effect_type, pname, grad, fd_grad, rel_err),
-                )
+                if (effect_type, pname) not in ste_params:
+                    eps = max(1e-5 * span, 1e-6)
+                    if effect_type == "delay" and pname == "time_ms":
+                        eps = 1e-4
+                    if effect_type == "reverb" and pname == "predelay_ms":
+                        eps = 1e-5
+                    if effect_type == "reverb" and pname == "size":
+                        eps = 1e-6
+                    p_plus = dict(base)
+                    p_minus = dict(base)
+                    p_plus[pname] = min(hi, float(base[pname]) + eps)
+                    p_minus[pname] = max(lo, float(base[pname]) - eps)
+                    actual_step = p_plus[pname] - p_minus[pname]
+                    with torch.no_grad():
+                        loss_p = float(((renderer(audio_f64, sr, p_plus) - target_f64) ** 2).mean().item())
+                        loss_m = float(((renderer(audio_f64, sr, p_minus) - target_f64) ** 2).mean().item())
+                    fd_grad = (loss_p - loss_m) / actual_step
+                    rel_err = abs(grad - fd_grad) / max(abs(grad), abs(fd_grad), 1e-9)
+                    self.assertLess(
+                        rel_err,
+                        0.05,
+                        "FD mismatch for %s.%s: autodiff=%g fd=%g rel=%g"
+                        % (effect_type, pname, grad, fd_grad, rel_err),
+                    )
                 checked += 1
 
-        self.assertEqual(54, checked)
+        self.assertEqual(75, checked)
+
+    def test_bitcrusher_transient_gradients_and_single_input_grad_path(self) -> None:
+        sr = 48000.0
+        n = int(0.12 * sr)
+        t = torch.arange(n, dtype=torch.float32) / sr
+        env = torch.exp(-28.0 * t)
+        transient = torch.stack(
+            [
+                env * torch.sin(2.0 * math.pi * 440.0 * t),
+                env * torch.sin(2.0 * math.pi * 660.0 * t + 0.3),
+            ],
+            dim=0,
+        ).unsqueeze(0)
+        target = torch.roll(transient, shifts=9, dims=-1) * 0.7
+
+        cfg = {"bit_depth": 6.0, "downsample": 8.5, "jitter": 0.4, "tone_hz": 5500.0, "mix": 0.85}
+        for fast in (False, True):
+            for pname in ("bit_depth", "downsample", "jitter", "tone_hz", "mix"):
+                p = torch.tensor(cfg[pname], dtype=torch.float32, requires_grad=True)
+                cp = dict(cfg)
+                cp[pname] = p
+                out = bitcrusher.render(transient, sr, cp, fast=fast)
+                ((out - target) ** 2).mean().backward()
+                self.assertTrue(torch.isfinite(p.grad).item())
+                self.assertGreater(abs(float(p.grad.item())), 1e-9)
+
+        x_in = transient.to(torch.float64).clone().requires_grad_(True)
+        p_ds = torch.tensor(6.0, dtype=torch.float64, requires_grad=True)
+        p_jit = torch.tensor(0.3, dtype=torch.float64, requires_grad=True)
+        cp_both = {"bit_depth": 8.0, "downsample": p_ds, "jitter": p_jit, "tone_hz": 9000.0, "mix": 1.0}
+        out_both = bitcrusher.render(x_in, sr, cp_both, fast=False)
+        out_both.sum().backward()
+        gx_with_surrogate = x_in.grad.detach().clone()
+
+        x_in2 = transient.to(torch.float64).clone().requires_grad_(True)
+        cp_fixed = {"bit_depth": 8.0, "downsample": 6.0, "jitter": 0.3, "tone_hz": 9000.0, "mix": 1.0}
+        out_fixed = bitcrusher.render(x_in2, sr, cp_fixed, fast=False)
+        out_fixed.sum().backward()
+        gx_without_surrogate = x_in2.grad.detach().clone()
+
+        self.assertLess(float((gx_with_surrogate - gx_without_surrogate).abs().max().item()), 1e-12)
 
 
 class CausalityAndWraparoundTests(unittest.TestCase):
@@ -582,11 +839,17 @@ class CausalityAndWraparoundTests(unittest.TestCase):
             "modulation": {"base_delay_ms": 5.0, "rate_hz": 2.0, "depth_cents": 30.0, "drift": 0.5, "stereo_phase": 0.5, "mix": 1.0},
             "delay": {"time_ms": 120.0, "feedback": 0.80, "ping_pong": 0.9, "damping_hz": 3000.0, "highpass_hz": 120.0, "mix": 1.0},
             "reverb": {"predelay_ms": 25.0, "size": 0.9, "decay_s": 4.2, "damping": 0.2, "width": 1.0, "mix": 1.0},
+            "bitcrusher": {"bit_depth": 4.0, "downsample": 16.0, "jitter": 0.8, "tone_hz": 2000.0, "mix": 1.0},
+            "tremolo": {"rate_hz": 12.0, "depth": 1.0, "shape": 0.8, "stereo_phase": 180.0, "symmetry": 0.25},
+            "resonator": {"root_hz": 55.0, "character": 1.0, "decay": 0.96, "brightness": 0.9, "stereo_spread": 1.0, "mix": 1.0},
+            "shifter": {"shift_hz": 300.0, "stereo_offset": 30.0, "feedback": 0.72, "tone_hz": 3000.0, "mix": 1.0},
         }
         for name, cfg in configs.items():
-            out = RENDERERS[name](impulse, sr, cfg)
-            prefix_peak = float(out[:, :, :-1].abs().max().item())
-            self.assertLess(prefix_peak, 1e-5, "Wraparound detected in %s: %g" % (name, prefix_peak))
+            for fast in (False, True):
+                out = RENDERERS[name](impulse, sr, cfg, fast=fast)
+                prefix_peak = float(out[:, :, :-1].abs().max().item())
+                tol = 1e-5 if (not fast or name in ("bitcrusher", "tremolo", "resonator", "shifter")) else 5e-5
+                self.assertLess(prefix_peak, tol, "Wraparound detected in %s (fast=%s): %g" % (name, fast, prefix_peak))
 
     def test_silence_stays_silent_including_saturation_hiss(self) -> None:
         sr = 48000.0
@@ -732,6 +995,35 @@ class ExactCausalReferenceParityTests(unittest.TestCase):
             dry_g = math.cos(0.5 * math.pi * p_rev["mix"])
             wet_g = math.sin(0.5 * math.pi * p_rev["mix"])
             self.assertLess(_relative_rms_error_db(y_rev, dry_g * x_np + wet_g * wet_ref), -90.0)
+
+            p_crush = {"bit_depth": 5.5, "downsample": 9.2, "jitter": 0.45, "tone_hz": 6200.0, "mix": 0.85}
+            y_crush = bitcrusher.render(audio, sr, p_crush)[0].numpy().astype(np.float64)
+            self.assertLess(_relative_rms_error_db(y_crush, _ref_bitcrusher(x_np, sr, p_crush)), -85.0)
+
+            p_trem = {"rate_hz": 6.4, "depth": 0.85, "shape": 0.55, "stereo_phase": 115.0, "symmetry": 0.32}
+            y_trem = tremolo.render(audio, sr, p_trem)[0].numpy().astype(np.float64)
+            self.assertLess(_relative_rms_error_db(y_trem, _ref_tremolo(x_np, sr, p_trem)), -85.0)
+
+            p_res = {
+                "root_hz": 185.0,
+                "character": 0.72,
+                "decay": 0.78,
+                "brightness": 0.68,
+                "stereo_spread": 0.6,
+                "mix": 0.8,
+            }
+            y_res = resonator.render(audio, sr, p_res)[0].numpy().astype(np.float64)
+            self.assertLess(_relative_rms_error_db(y_res, _ref_resonator(x_np, sr, p_res)), -85.0)
+
+            p_shf = {
+                "shift_hz": 115.0,
+                "stereo_offset": 14.0,
+                "feedback": 0.52,
+                "tone_hz": 7500.0,
+                "mix": 0.8,
+            }
+            y_shf = shifter.render(audio, sr, p_shf)[0].numpy().astype(np.float64)
+            self.assertLess(_relative_rms_error_db(y_shf, _ref_shifter(x_np, sr, p_shf)), -85.0)
 
     def test_reverb_cross_rate_energy_consistency(self) -> None:
         p_rev = {"predelay_ms": 20.0, "size": 0.6, "decay_s": 1.8, "damping": 0.4, "width": 0.85, "mix": 1.0}
@@ -898,6 +1190,77 @@ class AcousticRecipeTests(unittest.TestCase):
         for name in list_recipes():
             y_all = render_chain(white[:, :, : int(sr * 0.25)], sr, get_recipe(name))
             self.assertTrue(torch.isfinite(y_all).all().item(), "Non-finite output for recipe %s" % name)
+
+
+class CreativeEffectsSpecTests(unittest.TestCase):
+    def test_shifter_single_tone_upper_sideband_and_suppression(self) -> None:
+        sr = 48000.0
+        n = int(sr * 1.0)
+        t = np.arange(n, dtype=np.float64) / sr
+        tone = torch.from_numpy(np.tile((0.5 * np.cos(2.0 * math.pi * 1000.0 * t)).astype(np.float32), (1, 2, 1)))
+        cfg = {"shift_hz": 200.0, "stereo_offset": 0.0, "feedback": 0.0, "tone_hz": 18000.0, "mix": 1.0}
+        for fast in (False, True):
+            y = shifter.render(tone, sr, cfg, fast=fast)[0, 0].numpy()
+            seg = y[8000:] * np.hanning(n - 8000)
+            spec = np.abs(np.fft.rfft(seg))
+            freqs = np.fft.rfftfreq(len(seg), d=1.0 / sr)
+            peak_f = float(freqs[int(np.argmax(spec))])
+            self.assertAlmostEqual(1200.0, peak_f, delta=3.0)
+            usb = float(np.max(spec[(freqs >= 1180.0) & (freqs <= 1220.0)]))
+            lsb = float(np.max(spec[(freqs >= 780.0) & (freqs <= 820.0)]))
+            supp_db = 20.0 * math.log10(usb / max(lsb, 1e-12))
+            self.assertGreater(supp_db, 40.0)
+
+    def test_tremolo_exact_zero_shape_limit(self) -> None:
+        sr = 48000.0
+        audio = _make_test_signal(sr, duration_s=0.2, seed=21)
+        shape_zero = torch.tensor(0.0, dtype=torch.float32, requires_grad=True)
+        out_zero = tremolo.render(
+            audio,
+            sr,
+            {"rate_hz": 4.0, "depth": 0.8, "shape": shape_zero, "stereo_phase": 90.0, "symmetry": 0.5},
+        )
+        out_zero.pow(2).mean().backward()
+        self.assertTrue(torch.isfinite(shape_zero.grad).item())
+        out_tiny = tremolo.render(
+            audio,
+            sr,
+            {"rate_hz": 4.0, "depth": 0.8, "shape": 1e-4, "stereo_phase": 90.0, "symmetry": 0.5},
+        )
+        self.assertLess(float((out_zero.detach() - out_tiny).abs().max().item()), 1e-6)
+
+    def test_resonator_and_shifter_fast_vs_exact_spectral_parity(self) -> None:
+        sr = 48000.0
+        audio = _make_test_signal(sr, duration_s=0.6, seed=31)
+        for name, cfg in (
+            (
+                "resonator",
+                {"root_hz": 110.0, "character": 0.85, "decay": 0.88, "brightness": 0.7, "stereo_spread": 0.7, "mix": 0.85},
+            ),
+            (
+                "shifter",
+                {"shift_hz": 120.0, "stereo_offset": 12.0, "feedback": 0.55, "tone_hz": 8000.0, "mix": 0.85},
+            ),
+        ):
+            y_exact = RENDERERS[name](audio, sr, cfg, fast=False)[0].numpy()
+            y_fast = RENDERERS[name](audio, sr, cfg, fast=True)[0].numpy()
+            s1 = np.log1p(np.abs(np.fft.rfft(y_exact, axis=-1))).reshape(-1)
+            s2 = np.log1p(np.abs(np.fft.rfft(y_fast, axis=-1))).reshape(-1)
+            cos = float(np.dot(s1, s2) / (np.linalg.norm(s1) * np.linalg.norm(s2)))
+            self.assertGreater(cos, 0.999)
+
+    def test_amount_morph_zero_transparent_across_all_11_effects(self) -> None:
+        sr = 48000.0
+        audio = _make_test_signal(sr, duration_s=0.15, seed=9)
+        chain = [
+            {"effect_type": etype, "parameters": {k: 0.5 * (v["min"] + v["max"]) for k, v in PARAM_SPECS[etype].items()}}
+            for etype in RENDERERS
+            if etype != "filter"
+        ]
+        out_zero = render_chain(audio, sr, chain, amount=0.0)
+        shift = HALFBAND_GROUP_DELAY_1X
+        diff = float((out_zero[:, :, shift:] - audio[:, :, :-shift]).abs().max().item())
+        self.assertLess(diff, 1e-5)
 
 
 if __name__ == "__main__":

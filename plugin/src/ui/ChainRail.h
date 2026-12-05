@@ -29,6 +29,7 @@ public:
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     bool keyPressed (const juce::KeyPress& key) override;
     juce::String getTooltip() override;
 
@@ -37,6 +38,8 @@ public:
     void openTileMenu (int slotIndex);
     void simulateDragForTesting (int fromIndex, float pointerX);
     juce::Rectangle<float> tileBoundsForSlot (int slotIndex) const;
+    bool isScrollable() const noexcept { return maxScroll > 0.5f; }
+    void setScrollFractionForTesting (float fraction);
 
 private:
     enum class Density
@@ -80,6 +83,12 @@ private:
 
     void rebuild();
     void layoutTiles();
+    juce::Rectangle<float> viewport() const noexcept;
+    float minimumTileWidth() const;
+    void setScrollTarget (float target, bool immediate);
+    void revealSlot (int slotIndex, bool immediate);
+    void updateDropGap();
+    void paintEdgeFades (juce::Graphics& g);
     Hit findTarget (juce::Point<float> p) const;
     juce::Rectangle<float> powerBounds (const Tile& t) const;
     juce::Rectangle<float> removeBounds (const Tile& t) const;
@@ -98,6 +107,13 @@ private:
     Density density { Density::normal };
     float tileWidth { 148.0f };
     float gap { 10.0f };
+    juce::Rectangle<float> viewArea;
+    float scrollX { 0.0f };
+    float scrollTarget { 0.0f };
+    float maxScroll { 0.0f };
+    float autoScrollSpeed { 0.0f };
+    float lastDragPointerX { 0.0f };
+    int revealedSlot { -1 };
     Hit hover;
     int pressedTile { -1 };
     Target pressedTarget { Target::none };

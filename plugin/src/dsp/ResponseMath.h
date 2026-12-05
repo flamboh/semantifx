@@ -474,4 +474,211 @@ inline void reverbBandDecayEnvelopes (double predelayMs, double size, double dec
         }
     }
 }
+
+inline double bitcrusherQuantize (double x, double bitDepth) noexcept
+{
+    const double bd = std::clamp (bitDepth, 2.0, 16.0);
+    const double levels = std::pow (2.0, bd - 1.0);
+    const double twoPiL = kTwoPi * levels;
+    const double tFade = std::clamp ((bd - 14.5) / 1.5, 0.0, 1.0);
+    const double fade = 1.0 - tFade * tFade * (3.0 - 2.0 * tFade);
+    const double q = std::clamp (x, -1.5, 1.5);
+    return q - (std::sin (twoPiL * q) / twoPiL) * fade;
+}
+
+inline void bitcrusherSteppedWave (double bitDepth, double downsample, double jitter,
+                                   double toneHz, double mix,
+                                   int numPoints, float* outDry, float* outWet,
+                                   double sampleRate = 48000.0) noexcept
+{
+    if (numPoints <= 0 || outDry == nullptr || outWet == nullptr)
+        return;
+    const double sr = std::max (sampleRate, 1.0);
+    const double ds = std::clamp (downsample, 1.0, 40.0);
+    const double jit = std::clamp (jitter, 0.0, 1.0);
+    const double tone = std::clamp (toneHz, 800.0, std::min (18000.0, 0.46 * sr));
+    const double m = std::clamp (mix, 0.0, 1.0);
+    const double aTone = std::exp (-kTwoPi * tone / sr);
+
+    double shPhase = 0.0;
+    std::int64_t prevTick = 0;
+    double held = 0.0;
+    double lp = 0.0;
+    const double cycles = 2.0;
+
+    for (int i = 0; i < numPoints; ++i)
+    {
+        const double dry = std::sin (kTwoPi * cycles * static_cast<double> (i) / static_cast<double> (numPoints));
+        if (i == 0)
+        {
+            held = dry;
+        }
+        else
+        {
+            const double u = std::fmod (static_cast<double> (i) * (13.37 / sr), 1.0);
+            const double tri = 1.0 - 4.0 * std::abs (u - 0.5);
+            const double inc = 1.0 / (ds * (1.0 + 0.45 * jit * tri));
+            shPhase += inc;
+            const auto tick = static_cast<std::int64_t> (std::floor (shPhase + 1e-9));
+            if (tick > prevTick)
+            {
+                prevTick = tick;
+                held = dry;
+            }
+        }
+        const double yq = bitcrusherQuantize (held, bitDepth);
+        lp = (1.0 - aTone) * yq + aTone * lp;
+        outDry[i] = static_cast<float> (dry);
+        outWet[i] = static_cast<float> ((1.0 - m) * dry + m * lp);
+    }
+}
+
+inline double tremoloWarp (double phaseNorm, double symmetry) noexcept
+{
+    double u = phaseNorm - std::floor (phaseNorm);
+    if (u < 0.0)
+        u += 1.0;
+    const double sym = std::clamp (symmetry, 0.15, 0.85);
+    const double oneMSym = 1.0 - sym;
+    return (oneMSym * u) / (oneMSym * u + sym * (1.0 - u));
+}
+
+inline double tremoloLfo (double phaseNorm, double shape, double symmetry) noexcept
+{
+    const double w = tremoloWarp (phaseNorm, symmetry);
+    const double b = std::sin (kTwoPi * w);
+    const double sh = std::clamp (shape, 0.0, 1.0);
+    const double k = 14.0 * sh * sh;
+    return (k < 1e-6) ? b : (std::tanh (k * b) / std::tanh (k));
+}
+
+inline double tremoloGain (double phaseNorm, double depth, double shape, double symmetry) noexcept
+{
+    const double d = std::clamp (depth, 0.0, 1.0);
+    const double lfo = tremoloLfo (phaseNorm, shape, symmetry);
+    return 1.0 - d * 0.5 * (1.0 - lfo);
+}
+
+inline std::array<double, 4> resonatorModeRatios (double character) noexcept
+{
+    constexpr std::array<double, 4> kStr {{ 1.0, 2.0, 3.0, 4.0 }};
+    constexpr std::array<double, 4> kFmt {{ 1.0, 2.35, 3.85, 5.10 }};
+    constexpr std::array<double, 4> kBll {{ 1.0, 2.756, 5.404, 8.933 }};
+    const double c = std::clamp (character, 0.0, 1.0);
+    const double w0 = std::clamp (1.0 - 2.0 * c, 0.0, 1.0);
+    const double w2 = std::clamp (2.0 * c - 1.0, 0.0, 1.0);
+    const double w1 = 1.0 - w0 - w2;
+    std::array<double, 4> out {};
+    for (std::size_t m = 0; m < 4; ++m)
+        out[m] = std::exp (w0 * std::log (kStr[m]) + w1 * std::log (kFmt[m]) + w2 * std::log (kBll[m]));
+    return out;
+}
+
+inline double resonatorModeQ (int modeIndex, double decay) noexcept
+{
+    const double dec = std::clamp (decay, 0.05, 0.96);
+    const int m = std::clamp (modeIndex, 0, 3);
+    return std::clamp ((2.5 * std::pow (12.8, dec)) / (1.0 + 0.12 * static_cast<double> (m)), 1.0, 32.0);
+}
+
+inline double resonatorMagnitudeDb (double rootHz, double character, double decay,
+                                    double brightness, double stereoSpread, double mix,
+                                    double sampleRate, double evalFreqHz, int channel = 0) noexcept
+{
+    constexpr std::array<double, 4> kSigns {{ -1.0, 1.0, -1.0, 1.0 }};
+    const double sr = std::max (sampleRate, 1.0);
+    const double maxFreq = 0.46 * sr;
+    const double root = std::clamp (rootHz, 55.0, 880.0);
+    const double br = std::clamp (brightness, 0.0, 1.0);
+    const double sp = std::clamp (stereoSpread, 0.0, 1.0);
+    const double mVal = std::clamp (mix, 0.0, 1.0);
+    const double fEval = std::clamp (evalFreqHz, 1.0, 0.499 * sr);
+    const double wEval = kTwoPi * fEval / sr;
+    const std::complex<double> z1 (std::cos (wEval), -std::sin (wEval));
+    const std::complex<double> z2 = z1 * z1;
+
+    const auto ratios = resonatorModeRatios (character);
+    std::array<double, 4> rawG {};
+    double sumSq = 0.0;
+    for (std::size_t m = 0; m < 4; ++m)
+    {
+        const double uM = static_cast<double> (m) / 3.0;
+        rawG[m] = std::pow (10.0, ((br - 0.5) * 24.0 * uM - 3.0 * uM) / 20.0);
+        sumSq += rawG[m] * rawG[m];
+    }
+    const double rmsG = std::sqrt (0.25 * sumSq + 1e-12);
+
+    std::complex<double> hWet (0.0, 0.0);
+    for (std::size_t m = 0; m < 4; ++m)
+    {
+        const double detuneSemi = 0.35 * sp * (0.25 + 0.25 * static_cast<double> (m));
+        const double detuneMul = std::pow (2.0, (kSigns[m] * detuneSemi) / 12.0);
+        const double fMode = std::clamp ((channel == 0) ? (root * ratios[m] * detuneMul)
+                                                        : (root * ratios[m] / detuneMul),
+                                         20.0, maxFreq);
+        const double qMode = resonatorModeQ (static_cast<int> (m), decay);
+        const double w0 = kTwoPi * fMode / sr;
+        const double alpha = std::sin (w0) / (2.0 * qMode);
+        const std::complex<double> num = alpha * (1.0 - z2);
+        const std::complex<double> den = (1.0 + alpha) + (-2.0 * std::cos (w0)) * z1 + (1.0 - alpha) * z2;
+        const double modeGain = 0.75 * rawG[m] / rmsG;
+        const double panDelta = kSigns[m] * 0.45 * sp;
+        const double weight = modeGain * ((channel == 0) ? (1.0 + panDelta) : (1.0 - panDelta));
+        hWet += weight * (num / den);
+    }
+
+    const std::complex<double> hTotal = (1.0 - mVal) + mVal * hWet;
+    const double magSq = std::norm (hTotal);
+    return 10.0 * std::log10 (std::max (magSq, 1e-12));
+}
+
+struct ShifterLadderStem
+{
+    float freqLeftHz {};
+    float freqRightHz {};
+    float gainLeft {};
+    float gainRight {};
+};
+
+inline void shifterHarmonicLadder (double fundamentalHz, double shiftHz, double stereoOffset,
+                                   double feedback, double toneHz, double sampleRate,
+                                   int maxSteps, ShifterLadderStem* outStems) noexcept
+{
+    if (maxSteps <= 0 || outStems == nullptr)
+        return;
+    const double sr = std::max (sampleRate, 1.0);
+    const double sh = std::clamp (shiftHz, -500.0, 500.0);
+    const double off = std::clamp (stereoOffset, -40.0, 40.0);
+    const double fb = std::clamp (feedback, 0.0, 0.72);
+    const double tone = std::clamp (toneHz, 1000.0, std::min (18000.0, 0.46 * sr));
+    const double aTone = std::exp (-kTwoPi * tone / sr);
+
+    auto lpGainAt = [&] (double fHz) noexcept -> double
+    {
+        const double fClamped = std::clamp (std::abs (fHz), 0.0, 0.499 * sr);
+        const double w = kTwoPi * fClamped / sr;
+        const std::complex<double> zInv (std::cos (w), -std::sin (w));
+        return std::abs ((1.0 - aTone) / (1.0 - aTone * zInv));
+    };
+
+    const double fLShift = sh - 0.5 * off;
+    const double fRShift = sh + 0.5 * off;
+    double gL = 1.0;
+    double gR = 1.0;
+
+    for (int step = 0; step < maxSteps; ++step)
+    {
+        const double mult = static_cast<double> (step + 1);
+        const double fL = fundamentalHz + mult * fLShift;
+        const double fR = fundamentalHz + mult * fRShift;
+        gL *= lpGainAt (fL);
+        gR *= lpGainAt (fR);
+        outStems[step].freqLeftHz = static_cast<float> (fL);
+        outStems[step].freqRightHz = static_cast<float> (fR);
+        outStems[step].gainLeft = static_cast<float> (gL);
+        outStems[step].gainRight = static_cast<float> (gR);
+        gL *= fb;
+        gR *= fb;
+    }
+}
 }

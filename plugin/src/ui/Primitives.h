@@ -73,6 +73,7 @@ public:
         centred,
         belowRight,
         aboveLeft,
+        aboveRight,
     };
 
     PopoverOverlay();

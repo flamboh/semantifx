@@ -17,7 +17,19 @@ from semantifx_inference.dsp.chain import PARAM_SPECS, default_parameters, rende
 
 
 SAMPLE_RATES = (44100, 48000, 96000)
-EFFECT_TYPES = ("filter", "eq", "saturation", "compressor", "modulation", "delay", "reverb")
+EFFECT_TYPES = (
+    "filter",
+    "eq",
+    "saturation",
+    "compressor",
+    "modulation",
+    "delay",
+    "reverb",
+    "bitcrusher",
+    "tremolo",
+    "resonator",
+    "shifter",
+)
 
 
 def make_stereo_music(sr: int, duration_s: float = 1.25) -> np.ndarray:
@@ -246,27 +258,121 @@ def extreme_cases(effect_type: str) -> List[Dict[str, Any]]:
                 },
             },
         ]
+    if effect_type == "reverb":
+        return [
+            {
+                "label": "extremes_a",
+                "params": {
+                    "predelay_ms": 65.5,
+                    "size": 0.95,
+                    "decay_s": 3.8,
+                    "damping": 0.2,
+                    "width": 1.0,
+                    "mix": 0.7,
+                },
+            },
+            {
+                "label": "extremes_b",
+                "params": {
+                    "predelay_ms": 0.0,
+                    "size": 0.15,
+                    "decay_s": 0.35,
+                    "damping": 0.9,
+                    "width": 0.15,
+                    "mix": 0.45,
+                },
+            },
+        ]
+    if effect_type == "bitcrusher":
+        return [
+            {
+                "label": "extremes_a",
+                "params": {
+                    "bit_depth": 3.0,
+                    "downsample": 28.0,
+                    "jitter": 0.85,
+                    "tone_hz": 4200.0,
+                    "mix": 1.0,
+                },
+            },
+            {
+                "label": "extremes_b",
+                "params": {
+                    "bit_depth": 15.2,
+                    "downsample": 1.4,
+                    "jitter": 0.05,
+                    "tone_hz": 16500.0,
+                    "mix": 0.6,
+                },
+            },
+        ]
+    if effect_type == "tremolo":
+        return [
+            {
+                "label": "extremes_a",
+                "params": {
+                    "rate_hz": 14.5,
+                    "depth": 1.0,
+                    "shape": 0.95,
+                    "stereo_phase": 180.0,
+                    "symmetry": 0.2,
+                },
+            },
+            {
+                "label": "extremes_b",
+                "params": {
+                    "rate_hz": 0.6,
+                    "depth": 0.8,
+                    "shape": 0.0,
+                    "stereo_phase": 45.0,
+                    "symmetry": 0.8,
+                },
+            },
+        ]
+    if effect_type == "resonator":
+        return [
+            {
+                "label": "extremes_a",
+                "params": {
+                    "root_hz": 72.0,
+                    "character": 1.0,
+                    "decay": 0.92,
+                    "brightness": 0.85,
+                    "stereo_spread": 0.95,
+                    "mix": 0.85,
+                },
+            },
+            {
+                "label": "extremes_b",
+                "params": {
+                    "root_hz": 520.0,
+                    "character": 0.5,
+                    "decay": 0.25,
+                    "brightness": 0.15,
+                    "stereo_spread": 0.1,
+                    "mix": 0.6,
+                },
+            },
+        ]
     return [
         {
             "label": "extremes_a",
             "params": {
-                "predelay_ms": 65.5,
-                "size": 0.95,
-                "decay_s": 3.8,
-                "damping": 0.2,
-                "width": 1.0,
-                "mix": 0.7,
+                "shift_hz": 380.0,
+                "stereo_offset": 32.0,
+                "feedback": 0.68,
+                "tone_hz": 5200.0,
+                "mix": 0.9,
             },
         },
         {
             "label": "extremes_b",
             "params": {
-                "predelay_ms": 0.0,
-                "size": 0.15,
-                "decay_s": 0.35,
-                "damping": 0.9,
-                "width": 0.15,
-                "mix": 0.45,
+                "shift_hz": -260.0,
+                "stereo_offset": -24.0,
+                "feedback": 0.0,
+                "tone_hz": 16000.0,
+                "mix": 0.65,
             },
         },
     ]
@@ -354,10 +460,26 @@ def generate_fixtures(out_dir: Path) -> None:
             {"effect_type": "delay", "parameters": {"time_ms": 145.0, "feedback": 0.42, "ping_pong": 0.5, "damping_hz": 5500.0, "highpass_hz": 180.0, "mix": 0.3}},
         ]
 
+        full_chain_11 = full_chain + [
+            {"effect_type": "bitcrusher", "parameters": {"bit_depth": 7.5, "downsample": 5.5, "jitter": 0.2, "tone_hz": 8500.0, "mix": 0.45}},
+            {"effect_type": "tremolo", "parameters": {"rate_hz": 5.5, "depth": 0.6, "shape": 0.4, "stereo_phase": 110.0, "symmetry": 0.45}},
+            {"effect_type": "resonator", "parameters": {"root_hz": 196.0, "character": 0.65, "decay": 0.6, "brightness": 0.6, "stereo_spread": 0.55, "mix": 0.45}},
+            {"effect_type": "shifter", "parameters": {"shift_hz": 42.0, "stereo_offset": 8.0, "feedback": 0.3, "tone_hz": 9000.0, "mix": 0.45}},
+        ]
+
+        creative_double_chain = [
+            {"effect_type": "bitcrusher", "parameters": {"bit_depth": 6.0, "downsample": 8.0, "jitter": 0.25, "tone_hz": 7000.0, "mix": 0.7}},
+            {"effect_type": "resonator", "parameters": {"root_hz": 165.0, "character": 0.85, "decay": 0.72, "brightness": 0.7, "stereo_spread": 0.65, "mix": 0.6}},
+            {"effect_type": "shifter", "parameters": {"shift_hz": -55.0, "stereo_offset": 12.0, "feedback": 0.38, "tone_hz": 8500.0, "mix": 0.55}},
+            {"effect_type": "resonator", "parameters": {"root_hz": 330.0, "character": 0.45, "decay": 0.5, "brightness": 0.4, "stereo_spread": 0.35, "mix": 0.45}},
+            {"effect_type": "tremolo", "parameters": {"rate_hz": 8.0, "depth": 0.75, "shape": 0.7, "stereo_phase": 150.0, "symmetry": 0.35}},
+        ]
+
         chain_specs = [
-            ("chain_full_7", full_chain, 1.0),
-            ("chain_morphed_half", full_chain, 0.5),
+            ("chain_full_11", full_chain_11, 1.0),
+            ("chain_morphed_half", full_chain_11, 0.5),
             ("chain_dual_sat", dual_sat_chain, 1.0),
+            ("chain_creative_double", creative_double_chain, 1.0),
         ]
 
         for label, chain, amt in chain_specs:

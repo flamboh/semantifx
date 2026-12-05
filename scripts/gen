@@ -91,6 +91,10 @@ def load_dsp_constants():
         raise SystemExit("reverb_octave_edges_hz must contain 7 crossover edges.")
     if len(data["reverb_early_reflections"]) != 12:
         raise SystemExit("reverb_early_reflections must contain 12 entries.")
+    if len(data["hilbert_a_sq"]) != 4:
+        raise SystemExit("hilbert_a_sq must contain 4 squared all-pass coefficients.")
+    if len(data["hilbert_b_sq"]) != 4:
+        raise SystemExit("hilbert_b_sq must contain 4 squared all-pass coefficients.")
     return data
 
 
@@ -555,6 +559,20 @@ def cpp_dsp_constants_header(dsp_constants):
         )
     lines += [
         "}};",
+        "",
+        "inline constexpr std::array<double, 4> kHilbertASq {{",
+    ]
+    for coeff in dsp_constants["hilbert_a_sq"]:
+        lines.append("    %.17g," % float(coeff))
+    lines += [
+        "}};",
+        "",
+        "inline constexpr std::array<double, 4> kHilbertBSq {{",
+    ]
+    for coeff in dsp_constants["hilbert_b_sq"]:
+        lines.append("    %.17g," % float(coeff))
+    lines += [
+        "}};",
         "}",
         "",
     ]
@@ -627,6 +645,20 @@ def python_module(effects, dsp_constants):
         lines.append("    %s: %d," % (json.dumps(key), int(val)))
     lines += [
         "}",
+        "",
+        "HILBERT_A_SQ = (",
+    ]
+    for coeff in dsp_constants["hilbert_a_sq"]:
+        lines.append("    %.17g," % float(coeff))
+    lines += [
+        ")",
+        "",
+        "HILBERT_B_SQ = (",
+    ]
+    for coeff in dsp_constants["hilbert_b_sq"]:
+        lines.append("    %.17g," % float(coeff))
+    lines += [
+        ")",
         "",
     ]
     return "\n".join(lines)

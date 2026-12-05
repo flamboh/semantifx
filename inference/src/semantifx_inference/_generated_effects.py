@@ -1,5 +1,5 @@
 MAX_INSTANCES_PER_TYPE = 2
-MAX_CHAIN_SLOTS = 14
+MAX_CHAIN_SLOTS = 22
 
 EFFECTS = (
     ("filter", "Fixed 24 dB/oct 2-stage Cytomic ZDF state-variable sculpting filter with high-pass and low-pass cutoffs and resonance. Carves extreme bandwidth limits for telephone, radio, underwater, muffled, lo-fi, or tight sub-cleaned tones.", (
@@ -70,6 +70,35 @@ EFFECTS = (
         ("width", "ratio", 0.0, 1.0, 0.85, 0.85, "linear", "none", True, 0.001, "Stereo Width"),
         ("mix", "ratio", 0.0, 1.0, 0.3, 0.0, "linear", "linear", True, 0.001, "Mix"),
     )),
+    ("bitcrusher", "Lo-fi digital bit-depth reducer and sample-rate crusher with clock jitter, smooth staircase quantization, post-crush low-pass tone control, and wet/dry mix.", (
+        ("bit_depth", "bits", 2.0, 16.0, 8.0, 16.0, "linear", "linear", True, 0.01, "Bit Depth"),
+        ("downsample", "x", 1.0, 40.0, 6.0, 1.0, "log", "log", True, 0.01, "Downsample"),
+        ("jitter", "ratio", 0.0, 1.0, 0.15, 0.0, "linear", "linear", True, 0.001, "Clock Jitter"),
+        ("tone_hz", "Hz", 800.0, 18000.0, 9000.0, 18000.0, "log", "log", True, 1.0, "Tone"),
+        ("mix", "ratio", 0.0, 1.0, 0.75, 0.0, "linear", "linear", True, 0.001, "Mix"),
+    )),
+    ("tremolo", "Stereo amplitude modulator and rhythmic chopper with continuous wave shaping from smooth sine to hard square, waveform symmetry skew, and stereo phase offset.", (
+        ("rate_hz", "Hz", 0.25, 18.0, 4.0, 4.0, "log", "none", True, 0.01, "Rate"),
+        ("depth", "ratio", 0.0, 1.0, 0.65, 0.0, "linear", "linear", True, 0.001, "Depth"),
+        ("shape", "ratio", 0.0, 1.0, 0.35, 0.0, "linear", "linear", True, 0.001, "Shape"),
+        ("stereo_phase", "deg", 0.0, 180.0, 90.0, 0.0, "linear", "linear", True, 0.1, "Stereo Phase"),
+        ("symmetry", "ratio", 0.15, 0.85, 0.5, 0.5, "linear", "none", True, 0.001, "Symmetry"),
+    )),
+    ("resonator", "Four-mode stereo modal resonator bank morphing smoothly between harmonic strings, vocal formants, and metallic bells with decay control, brightness tilt, and stereo spread.", (
+        ("root_hz", "Hz", 55.0, 880.0, 220.0, 220.0, "log", "none", True, 0.1, "Root"),
+        ("character", "ratio", 0.0, 1.0, 0.4, 0.0, "linear", "linear", True, 0.001, "Character"),
+        ("decay", "ratio", 0.05, 0.96, 0.65, 0.05, "linear", "linear", True, 0.001, "Decay"),
+        ("brightness", "ratio", 0.0, 1.0, 0.55, 0.5, "linear", "linear", True, 0.001, "Brightness"),
+        ("stereo_spread", "ratio", 0.0, 1.0, 0.45, 0.0, "linear", "linear", True, 0.001, "Stereo Spread"),
+        ("mix", "ratio", 0.0, 1.0, 0.55, 0.0, "linear", "linear", True, 0.001, "Mix"),
+    )),
+    ("shifter", "Single-sideband Bode-style frequency shifter using a precision all-pass Hilbert network with stereo detune offset, barberpole feedback delay, tone damping, and wet/dry mix.", (
+        ("shift_hz", "Hz", -500.0, 500.0, 35.0, 0.0, "linear", "linear", True, 0.1, "Shift"),
+        ("stereo_offset", "Hz", -40.0, 40.0, 6.0, 0.0, "linear", "linear", True, 0.1, "Stereo Offset"),
+        ("feedback", "ratio", 0.0, 0.72, 0.25, 0.0, "linear", "linear", True, 0.001, "Feedback"),
+        ("tone_hz", "Hz", 1000.0, 18000.0, 10000.0, 18000.0, "log", "log", True, 1.0, "Tone"),
+        ("mix", "ratio", 0.0, 1.0, 0.55, 0.0, "linear", "linear", True, 0.001, "Mix"),
+    )),
 )
 
 HALFBAND_GROUP_DELAY_1X = 15
@@ -139,3 +168,17 @@ XORSHIFT32_SEEDS = {
     "saturation_hiss_left": 287454020,
     "saturation_hiss_right": 19088743,
 }
+
+HILBERT_A_SQ = (
+    0.47940086558883999,
+    0.87621849353931014,
+    0.9765975895081993,
+    0.99749925593554911,
+)
+
+HILBERT_B_SQ = (
+    0.16175849836770106,
+    0.73302893234149047,
+    0.94534970032911325,
+    0.99059915668452925,
+)

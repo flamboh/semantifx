@@ -1,4 +1,4 @@
-from . import compressor, delay, eq, filter, modulation, reverb, saturation
+from . import bitcrusher, compressor, delay, eq, filter, modulation, resonator, reverb, saturation, shifter, tremolo
 from .chain import (
     FUSABLE_LINEAR_TYPES,
     PARAM_SPECS,
@@ -19,6 +19,7 @@ __all__ = [
     "PARAM_SPECS",
     "RENDERERS",
     "apply_amount_morph",
+    "bitcrusher",
     "compressor",
     "default_parameters",
     "delay",
@@ -29,7 +30,10 @@ __all__ = [
     "neutral_parameters",
     "render_chain",
     "render_fused_filter_eq",
+    "resonator",
     "reverb",
     "saturation",
+    "shifter",
+    "tremolo",
     "validate_chain",
 ]

@@ -71,7 +71,7 @@ Palette makeLight()
 
 std::atomic<int> gThemeMode { static_cast<int> (ThemeMode::Dark) };
 
-const std::array<EffectIdentity, 7> kIdentities {{
+const std::array<EffectIdentity, protocol::kEffectTypeCount> kIdentities {{
     { "Filter", "Filter", "High and low cut, 24 dB/oct" },
     { "EQ", "EQ", "Six musical bands" },
     { "Saturation", "Saturate", "Tube, tape and fuzz drive" },
@@ -79,6 +79,10 @@ const std::array<EffectIdentity, 7> kIdentities {{
     { "Modulation", "Mod", "Chorus, flanger and tape wobble" },
     { "Delay", "Delay", "Stereo and ping-pong echoes" },
     { "Reverb", "Reverb", "Rooms, plates and halls" },
+    { "Bitcrusher", "Crush", "Bit depth and sample-rate lo-fi" },
+    { "Tremolo", "Trem", "Rhythmic amplitude chop and stereo pan" },
+    { "Resonator", "Reson", "Strings, formants and metallic bells" },
+    { "Shifter", "Shift", "Bode frequency shift and barberpole feedback" },
 }};
 
 const std::array<const char*, 6> kEqBandLong {{ "Low shelf", "Low mid", "Mid", "Presence", "Brilliance", "High shelf" }};
@@ -138,7 +142,8 @@ void setCurrentThemeMode (ThemeMode mode) noexcept
 
 const EffectIdentity& identityFor (int typeIndex) noexcept
 {
-    return kIdentities[static_cast<std::size_t> (std::clamp (typeIndex, 0, 6))];
+    const int maxIdx = static_cast<int> (protocol::kEffectTypeCount) - 1;
+    return kIdentities[static_cast<std::size_t> (std::clamp (typeIndex, 0, maxIdx))];
 }
 
 const char* eqBandLongName (int band) noexcept
@@ -167,7 +172,8 @@ namespace glyphs
 {
 juce::Path effect (int typeIndex)
 {
-    switch (std::clamp (typeIndex, 0, 6))
+    const int maxIdx = static_cast<int> (protocol::kEffectTypeCount) - 1;
+    switch (std::clamp (typeIndex, 0, maxIdx))
     {
         case 0: return svg ("M1.5 12.5c2.4 0 2.4-8 4.9-8h3.2c2.5 0 2.5 8 4.9 8");
         case 1: return svg ("M1.5 8h1.6c1.6 0 1.6-4.5 3.2-4.5S8 12.5 9.7 12.5 11.3 8 12.9 8h1.6");
@@ -175,7 +181,11 @@ juce::Path effect (int typeIndex)
         case 3: return svg ("M1.5 13.5 8 7l6.5-2.5");
         case 4: return svg ("M1.5 8c1.4-3.6 2.9-3.6 4.3 0s2.9 3.6 4.3 0 2.9-3.6 4.4 0");
         case 5: return svg ("M2.5 13V3M6.5 13V6M10.5 13V9M14.5 13v-1.6");
-        default: return svg ("M3 2.5v11M6.3 5v6M9.6 6.6v2.8M12.9 7.5v1");
+        case 6: return svg ("M3 2.5v11M6.3 5v6M9.6 6.6v2.8M12.9 7.5v1");
+        case 7: return svg ("M1.5 8.5h2.2V4.6h2.2V3h2.2v3.4h2.2v5.2h2.2V13h1.8");
+        case 8: return svg ("M1.5 12.5V5.5h2.6v7h1.8V3h2.6v9.5h1.8V7h2.6v5.5h1.6");
+        case 9: return svg ("M1.5 13h1.6c.9 0 .9-10 1.7-10s.8 10 1.7 10h.8c.9 0 .9-7 1.7-7s.8 7 1.7 7h.8c.9 0 .9-4.4 1.7-4.4s.8 4.4 1.7 4.4h.2");
+        default: return svg ("M3 13V8M6.5 13V6M10 13V9.5M13.5 13V7.5M2 3.5h9.5M10 1.8l1.7 1.7L10 5.2");
     }
 }
 
@@ -183,6 +193,7 @@ juce::Path undo() { return svg ("M5.5 3.5 2.5 6.5l3 3M2.5 6.5h7a3.25 3.25 0 0 1 
 juce::Path redo() { return svg ("M10.5 3.5l3 3-3 3M13.5 6.5h-7a3.25 3.25 0 0 0 0 6.5h2"); }
 juce::Path history() { return svg ("M2 8a6 6 0 1 0 6-6 6.5 6.5 0 0 0-4.5 1.83L2 5.33M2 2v3.33h3.33M8 4.67V8l2.67 1.33"); }
 juce::Path enter() { return svg ("M13 3.5V8a1 1 0 0 1-1 1H3.5M6.5 6 3.5 9l3 3"); }
+juce::Path shuffle() { return svg ("M2 4.5h2.2c3.6 0 3.9 7 7.4 7H13.8M2 11.5h2.2c1.3 0 2.2-.9 2.9-2.1M9 6.6c.7-1.2 1.6-2.1 2.9-2.1h1.9M12 2.6l1.9 1.9L12 6.4M12 9.6l1.9 1.9L12 13.4"); }
 juce::Path chip() { return svg ("M5.75 4.25h4.5a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1-1.5 1.5h-4.5a1.5 1.5 0 0 1-1.5-1.5v-4.5a1.5 1.5 0 0 1 1.5-1.5zM6.5 2v2.25M9.5 2v2.25M6.5 11.75V14M9.5 11.75V14M2 6.5h2.25M2 9.5h2.25M11.75 6.5H14M11.75 9.5H14"); }
 juce::Path play() { return svg ("M4.5 3v10l8.5-5z"); }
 juce::Path stop() { return svg ("M5 4h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"); }
@@ -368,7 +379,11 @@ juce::String parameter (const protocol::ParameterSpec& spec, float value)
     const juce::String unit (spec.unit);
     const double v = static_cast<double> (value);
     if (unit == "Hz")
+    {
+        if (name == "shift_hz" || name == "stereo_offset")
+            return (v > 0.05 ? juce::String ("+") : juce::String()) + signedNumber (v, 1) + " Hz";
         return name == "rate_hz" ? juce::String (v, 2) + " Hz" : hz (v);
+    }
     if (unit == "dB")
         return db (v, name.contains ("gain") || name.contains ("makeup"), name == "drive_db" ? 0 : 1);
     if (unit == "ms")
@@ -377,6 +392,12 @@ juce::String parameter (const protocol::ParameterSpec& spec, float value)
         return seconds (v);
     if (unit == "cents")
         return juce::String (v, 1) + " ct";
+    if (unit == "bits")
+        return juce::String (v, 1) + " bit";
+    if (unit == "x")
+        return juce::String (v, v < 10.0 ? 1 : 0) + "x";
+    if (unit == "deg")
+        return juce::String (juce::roundToInt (v)) + juce::String::fromUTF8 ("\xc2\xb0");
     if (name == "ratio")
         return juce::String (v, v < 10.0 ? 1 : 0) + ":1";
     if (name.endsWith ("_q") || name.contains ("q_factor"))
@@ -387,6 +408,8 @@ juce::String parameter (const protocol::ParameterSpec& spec, float value)
         return juce::String (juce::roundToInt (v * 180.0)) + juce::String::fromUTF8 ("\xc2\xb0");
     if (name == "topology")
         return v < 0.25 ? "Tube" : v < 0.75 ? "Tape" : "Fuzz";
+    if (name == "character")
+        return v < 0.25 ? "String" : v < 0.75 ? "Formant" : "Bell";
     return percent (v);
 }
 
@@ -411,7 +434,7 @@ bool parseValue (const protocol::ParameterSpec& spec, const juce::String& text, 
         v /= 1000.0;
     else if (suffix.startsWith ("%"))
         v /= 100.0;
-    else if (name == "stereo_phase")
+    else if (name == "stereo_phase" && unit != "deg")
         v /= 180.0;
     else if (name == "asymmetry")
         v /= 250.0;

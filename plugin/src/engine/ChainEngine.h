@@ -34,7 +34,7 @@ public:
 
     void setComposition (const slots::Composition& composition) noexcept;
     slots::Composition getComposition() const;
-    std::uint64_t getPackedComposition() const noexcept;
+    slots::PackedComposition getPackedComposition() const noexcept;
 
     void setSlotRawParameters (int slotIndex, const float* values) noexcept;
     void setSlotRawParameter (int slotIndex, int paramIndex, float value) noexcept;
@@ -76,7 +76,7 @@ private:
     dsp::ConstantLatencyPad latencyPad;
     dsp::TruePeakLimiter limiter;
 
-    std::uint64_t previousPacked { 0ull };
+    slots::PackedComposition previousPacked {};
     std::array<bool, slots::kSlotCount> previousActive {};
     double currentSampleRate { 48000.0 };
     int currentMaxBlockSize { 512 };

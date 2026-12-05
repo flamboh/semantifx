@@ -26,7 +26,13 @@ from ..ml.clap_frontend import CLAP_SAMPLE_RATE, audio_stats_to_vector, extract_
 from ..ml.fx_clap import FXClapModel
 from ..ml.fx_prior import FXPriorNet
 from ..ml.fx_turbo import FXTurboNet
-from ..ml.param_codec import normalize_chain_params
+from ..ml.param_codec import (
+    EFFECT_ORDER,
+    INSTANCE_PARAM_DIM,
+    NUM_EFFECT_TYPES,
+    chain_distance,
+    normalize_chain_params,
+)
 from .qwen_planner import QwenAudioPlanner, apply_qwen_plan_to_chain
 
 
@@ -97,15 +103,15 @@ class StudioServerEngine:
             dummy_stats = torch.zeros((1, 10), device=prior_dev, dtype=torch.float32)
             self.prior.predict_instant(dummy_txt, dummy_txt, dummy_stats)
             if self.turbo is not None:
-                dummy_mh = torch.zeros((1, 7), device=prior_dev, dtype=torch.float32)
-                dummy_u = torch.full((1, 54), 0.5, device=prior_dev, dtype=torch.float32)
-                self.turbo(dummy_txt, dummy_txt, dummy_txt, dummy_stats, dummy_mh, dummy_u)
+                dummy_cnt = torch.zeros((1, NUM_EFFECT_TYPES), device=prior_dev, dtype=torch.float32)
+                dummy_u = torch.full((1, INSTANCE_PARAM_DIM), 0.5, device=prior_dev, dtype=torch.float32)
+                self.turbo(dummy_txt, dummy_txt, dummy_txt, dummy_stats, dummy_cnt, dummy_u)
             _get_reverb_basis(CLAP_SAMPLE_RATE, self.dsp_device, torch.float32)
             dummy_wav = torch.zeros((1, 2, 1024), device=self.dsp_device, dtype=torch.float32)
             render_chain(
                 dummy_wav,
                 CLAP_SAMPLE_RATE,
-                [{"effect_type": "filter", "parameters": {}}, {"effect_type": "eq", "parameters": {}}],
+                [{"effect_type": eff, "parameters": {}} for eff in EFFECT_ORDER],
                 fast=True,
             )
 
@@ -177,10 +183,16 @@ class StudioServerEngine:
         k_candidates: int = 8,
         polish_steps: int = 0,
         polish_top_k: int = 2,
+        explore: float = 0.0,
+        deep_polish: bool = True,
+        avoid_chains: Optional[Sequence[Sequence[Mapping[str, Any]]]] = None,
         event_cb: Optional[Callable[[Dict[str, Any]], Any]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
+        _ = deep_polish
         t0 = time.perf_counter()
+        exp_val = max(0.0, min(1.0, float(explore)))
+        avoid_list = [normalize_chain_params(c) for c in (avoid_chains or []) if c]
         dry_feats = self.get_dry_features(audio, sr=sr, capture_id=capture_id)
         window = dry_feats["window"]
         win_start_s = float(dry_feats["window_start_s"])
@@ -207,6 +219,7 @@ class StudioServerEngine:
                 )
             )
 
+        prior_exp = max(exp_val, 0.45 if avoid_list else 0.0)
         if mode == "refine" and current_chain is not None and len(current_chain) > 0:
             instant_chain, applied = apply_refine_heuristics(
                 current_chain,
@@ -223,6 +236,7 @@ class StudioServerEngine:
                 dry_stats=dry_feats["dry_stats"],
                 k=max(2, k_candidates - 2),
                 forced_effects=active_types if active_types else None,
+                explore=prior_exp,
             )
             for pc in prior_pred[: max(1, k_candidates - 2)]:
                 prior_cands.append(
@@ -233,6 +247,7 @@ class StudioServerEngine:
                 text_emb=text_emb,
                 dry_emb=dry_feats["dry_vanilla_emb"],
                 dry_stats=dry_feats["dry_stats"],
+                explore=exp_val,
             )
             instant_chain = prior_out["chain"]
             preview_source = "prior_instant"
@@ -242,6 +257,7 @@ class StudioServerEngine:
                 dry_emb=dry_feats["dry_vanilla_emb"],
                 dry_stats=dry_feats["dry_stats"],
                 k=max(16, k_candidates) if self.turbo is not None else k_candidates,
+                explore=prior_exp,
             )
 
         need_preview_render = (event_cb is not None) or (not optimize) or (steps <= 0)
@@ -322,6 +338,8 @@ class StudioServerEngine:
                 text_emb=text_emb,
                 candidates=unopt_pool,
                 sr=sr,
+                explore=exp_val,
+                avoid_chains=avoid_list,
                 dry_fx_emb=dry_feats["dry_fx_emb"],
                 dry_mel=dry_feats["dry_mel"],
                 dry_corr=dry_feats["dry_corr"],
@@ -349,6 +367,8 @@ class StudioServerEngine:
                     "fx_clap_cos": win["fx_clap_cos"],
                     "vanilla_clap_cos": win["vanilla_clap_cos"],
                     "ensemble_score": win["ensemble_score"],
+                    "min_avoid_distance": win["min_avoid_distance"],
+                    "explore": exp_val,
                 },
                 "preview_latency_ms": preview_ms,
                 "latency_ms": total_ms,
@@ -374,6 +394,12 @@ class StudioServerEngine:
                         )
                     )
 
+            if avoid_list and cleaned_prior:
+                cleaned_prior.sort(
+                    key=lambda c: min(chain_distance(c, av) for av in avoid_list),
+                    reverse=True,
+                )
+
             if cleaned_prior and len(turbo_seeds) < 4:
                 turbo_seeds.append(cleaned_prior[0])
                 seen_sigs.add(tuple(s["effect_type"] for s in cleaned_prior[0] if not s.get("bypassed", False)))
@@ -395,6 +421,7 @@ class StudioServerEngine:
             if not turbo_seeds and instant_chain:
                 turbo_seeds.append(normalize_chain_params(instant_chain))
 
+            turbo_exp = max(exp_val, 0.30 if avoid_list else 0.0)
             turbo_refined, _ = self.turbo.refine_seed_chains(
                 z_text=text_emb,
                 z_dry_fx=dry_feats["dry_fx_emb"],
@@ -402,6 +429,7 @@ class StudioServerEngine:
                 dry_stats=dry_feats["dry_stats"],
                 seed_chains=turbo_seeds,
                 top_k_per_seed=self.turbo.num_candidates,
+                explore=turbo_exp,
             )
             await self._emit(event_cb, {"type": "stage", "stage": "ranking"})
             all_candidates: List[Tuple[str, List[Dict[str, Any]]]] = list(unopt_pool)
@@ -416,6 +444,8 @@ class StudioServerEngine:
                 candidates=all_candidates,
                 sr=sr,
                 accept_margin=0.0,
+                explore=exp_val,
+                avoid_chains=avoid_list,
                 dry_fx_emb=dry_feats["dry_fx_emb"],
                 dry_mel=dry_feats["dry_mel"],
                 dry_corr=dry_feats["dry_corr"],
@@ -428,7 +458,7 @@ class StudioServerEngine:
             if polish_steps > 0 and polish_top_k > 0 and (cancel_check is None or not cancel_check()):
                 ranked_cands = sorted(
                     scored["candidates"],
-                    key=lambda c: float(c["ensemble_score"]),
+                    key=lambda c: float(c["selection_score"]),
                     reverse=True,
                 )
                 win_sig = tuple(s["effect_type"] for s in win["chain"] if not s.get("bypassed", False))
@@ -458,6 +488,8 @@ class StudioServerEngine:
                         dry_fx_emb=dry_feats["dry_fx_emb"],
                         fast=True,
                         ensemble_loss=True,
+                        explore=exp_val,
+                        avoid_chains=avoid_list,
                         cancel_check=cancel_check,
                     )
                     polish_pool: List[Tuple[str, List[Dict[str, Any]]]] = [
@@ -473,14 +505,29 @@ class StudioServerEngine:
                         candidates=polish_pool,
                         sr=sr,
                         accept_margin=0.0,
+                        explore=exp_val,
+                        avoid_chains=None,
                         dry_fx_emb=dry_feats["dry_fx_emb"],
                         dry_mel=dry_feats["dry_mel"],
                         dry_corr=dry_feats["dry_corr"],
                         fast_dsp=True,
+                        two_stage_mps=False,
                     )
                     num_eval_cands += len(polished)
-                    if rescored["accepted_optimization"] and rescored["winner"]["ensemble_score"] > win["ensemble_score"]:
-                        win = rescored["winner"]
+                    best_p = max(rescored["candidates"][1:], key=lambda x: x["ensemble_score"])
+                    base_p = rescored["candidates"][0]
+                    dist_ok = True
+                    p_avoid_d = 1.0
+                    if avoid_list:
+                        p_avoid_d = min(chain_distance(best_p["chain"], av) for av in avoid_list)
+                        dist_ok = p_avoid_d >= min(0.06, float(win["min_avoid_distance"]))
+                    if (
+                        best_p["sanity_penalty"] == 0.0
+                        and best_p["ensemble_score"] > base_p["ensemble_score"]
+                        and dist_ok
+                    ):
+                        win = dict(best_p)
+                        win["min_avoid_distance"] = float(p_avoid_d)
                         accepted_opt = True
 
             total_ms = (time.perf_counter() - t0) * 1000.0
@@ -505,7 +552,9 @@ class StudioServerEngine:
                     "vanilla_clap_cos": win["vanilla_clap_cos"],
                     "ensemble_score": win["ensemble_score"],
                     "seed_ensemble_score": scored["best_seed"]["ensemble_score"],
+                    "min_avoid_distance": win["min_avoid_distance"],
                     "num_candidates": num_eval_cands,
+                    "explore": exp_val,
                 },
                 "preview_latency_ms": preview_ms,
                 "latency_ms": total_ms,
@@ -525,6 +574,7 @@ class StudioServerEngine:
                 dry_stats=dry_feats["dry_stats"],
                 k=3,
                 forced_effects=qwen_active_types if qwen_active_types else None,
+                explore=prior_exp,
             )
             for idx_qm, qm in enumerate(qwen_modes):
                 batch_seeds.append(
@@ -545,6 +595,7 @@ class StudioServerEngine:
                 dry_stats=dry_feats["dry_stats"],
                 k=max(4, k_candidates - len(batch_seeds)),
                 forced_effects=active_types if active_types else None,
+                explore=prior_exp,
             )
             for idx_pc, pc in enumerate(primary_prior_modes):
                 if len(batch_seeds) >= k_candidates:
@@ -583,6 +634,9 @@ class StudioServerEngine:
                 anchor_weight=anchor_w,
                 dry_fx_emb=dry_feats["dry_fx_emb"],
                 fast=True,
+                ensemble_loss=True,
+                explore=exp_val,
+                avoid_chains=avoid_list,
                 progress_cb=_sync_progress,
                 cancel_check=cancel_check,
             ),
@@ -599,6 +653,8 @@ class StudioServerEngine:
             text_emb=text_emb,
             candidates=all_candidates,
             sr=sr,
+            explore=exp_val,
+            avoid_chains=avoid_list,
             dry_fx_emb=dry_feats["dry_fx_emb"],
             dry_mel=dry_feats["dry_mel"],
             dry_corr=dry_feats["dry_corr"],
@@ -627,7 +683,9 @@ class StudioServerEngine:
                 "vanilla_clap_cos": win["vanilla_clap_cos"],
                 "ensemble_score": win["ensemble_score"],
                 "seed_ensemble_score": scored["best_seed"]["ensemble_score"],
+                "min_avoid_distance": win["min_avoid_distance"],
                 "num_candidates": len(all_candidates),
+                "explore": exp_val,
             },
             "preview_latency_ms": preview_ms,
             "latency_ms": total_ms,
